@@ -1,0 +1,41 @@
+# Build output
+build/
+out/
+cmake-build-*/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.VC.opendb
+*.opensdf
+*.sdf
+ipch/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+
+# Binaries
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.ilk
+
+# Audio samples - user-owned, not committed
+assets/samples/**/*.wav
+assets/samples/**/*.mp3
+assets/samples/**/*.flac
+assets/samples/**/*.aiff
+assets/samples/**/*.aif
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,28 @@
+{
+  "name": "Example Kit",
+  "description": "Placeholder kit definition for DEDrum Studio.",
+  "mapping": {
+    "36": "kick",
+    "38": "snare",
+    "42": "hihat_closed",
+    "46": "hihat_open",
+    "44": "hihat_pedal",
+    "48": "tom1",
+    "45": "tom2",
+    "43": "tom3",
+    "49": "crash",
+    "51": "ride"
+  },
+  "samples": {
+    "kick": [],
+    "snare": [],
+    "hihat_closed": [],
+    "hihat_open": [],
+    "hihat_pedal": [],
+    "tom1": [],
+    "tom2": [],
+    "tom3": [],
+    "crash": [],
+    "ride": []
+  }
+}
