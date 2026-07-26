@@ -11,7 +11,7 @@ MainComponent::MainComponent()
     titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     titleLabel.setFont(juce::FontOptions(28.0f, juce::Font::bold));
 
-    statusLabel.setText("Milestone 6: Kick WAV sample playback.",
+    statusLabel.setText("Milestone 7: Multi-sample drum playback.",
                         juce::dontSendNotification);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -48,7 +48,8 @@ MainComponent::MainComponent()
     midiMonitor.setColour(juce::TextEditor::textColourId, juce::Colours::lightgreen);
     midiMonitor.setText("MIDI monitor ready.\n"
                         "Select your DED-200 Max MIDI input.\n"
-                        "Kick note 36 will use assets/samples/kick.wav if available.\n");
+                        "Mapped drum notes will use WAV files from assets/samples when available.\n"
+                        "Missing samples will use synthetic fallback.\n");
 
     addAndMakeVisible(titleLabel);
     addAndMakeVisible(statusLabel);
@@ -61,7 +62,7 @@ MainComponent::MainComponent()
 
     setSize(900, 600);
 
-    loadKickSample();
+    loadAvailableSamples();
     refreshMidiInputList();
 
     setAudioChannels(0, 2);
@@ -262,72 +263,115 @@ void MainComponent::closeMidiInput()
     }
 }
 
-void MainComponent::loadKickSample()
+void MainComponent::loadAvailableSamples()
 {
-    kickSampleLoaded = false;
-    kickSampleBuffer.setSize(0, 0);
-    kickSampleRate = 0.0;
-
-    juce::File sampleFile = juce::File::getCurrentWorkingDirectory()
-                                .getChildFile("assets")
-                                .getChildFile("samples")
-                                .getChildFile("kick.wav");
-
-    if (! sampleFile.existsAsFile())
+    for (auto& slot : sampleSlots)
     {
-        auto searchDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-                             .getParentDirectory();
+        slot.loaded = false;
+        slot.sampleRate = 0.0;
+        slot.buffer.setSize(0, 0);
+    }
 
-        for (int i = 0; i < 8; ++i)
+    int loadedCount = 0;
+    int mappedCount = 0;
+
+    for (int note = 0; note < 128; ++note)
+    {
+        DrumMapping mapping;
+
+        if (getMappingForNote(note, mapping))
         {
-            auto candidate = searchDir.getChildFile("assets")
-                                      .getChildFile("samples")
-                                      .getChildFile("kick.wav");
+            ++mappedCount;
 
-            if (candidate.existsAsFile())
-            {
-                sampleFile = candidate;
-                break;
-            }
-
-            searchDir = searchDir.getParentDirectory();
+            if (loadSampleForMapping(mapping))
+                ++loadedCount;
         }
     }
 
+    appendMidiLogMessage("Sample scan complete. Loaded "
+                         + juce::String(loadedCount)
+                         + " of "
+                         + juce::String(mappedCount)
+                         + " mapped samples.");
+
+    appendMidiLogMessage("Expected WAV names: kick.wav, snare_head.wav, snare_rim.wav, tom_1.wav, tom_2.wav, floor_tom.wav, hihat_closed.wav, hihat_open.wav, hihat_pedal.wav, crash_1_bow.wav, crash_1_edge.wav, crash_2.wav, ride_bow.wav, ride_edge.wav");
+}
+
+bool MainComponent::loadSampleForMapping(const DrumMapping& mapping)
+{
+    if (mapping.note < 0 || mapping.note >= static_cast<int>(sampleSlots.size()))
+        return false;
+
+    const juce::String filename(mapping.sampleFilename);
+
+    if (filename.isEmpty())
+        return false;
+
+    const auto sampleFile = findSampleFile(filename);
+
     if (! sampleFile.existsAsFile())
-    {
-        appendMidiLogMessage("kick.wav not found. Kick will use synthetic fallback.");
-        return;
-    }
+        return false;
 
     std::unique_ptr<juce::AudioFormatReader> reader(audioFormatManager.createReaderFor(sampleFile));
 
     if (reader == nullptr)
     {
-        appendMidiLogMessage("Failed to read kick.wav. Kick will use synthetic fallback.");
-        return;
+        appendMidiLogMessage("Failed to read sample: " + sampleFile.getFullPathName());
+        return false;
     }
 
     const auto lengthInSamples = static_cast<int>(reader->lengthInSamples);
 
     if (lengthInSamples <= 0)
     {
-        appendMidiLogMessage("kick.wav is empty. Kick will use synthetic fallback.");
-        return;
+        appendMidiLogMessage("Sample is empty: " + sampleFile.getFullPathName());
+        return false;
     }
 
-    kickSampleBuffer.setSize(static_cast<int>(reader->numChannels), lengthInSamples);
-    reader->read(&kickSampleBuffer,
+    auto& slot = sampleSlots[static_cast<size_t>(mapping.note)];
+
+    slot.buffer.setSize(static_cast<int>(reader->numChannels), lengthInSamples);
+    reader->read(&slot.buffer,
                  0,
                  lengthInSamples,
                  0,
                  true,
                  true);
 
-    kickSampleRate = reader->sampleRate;
-    kickSampleLoaded = true;
+    slot.sampleRate = reader->sampleRate;
+    slot.loaded = true;
 
-    appendMidiLogMessage("Loaded kick sample: " + sampleFile.getFullPathName());
+    appendMidiLogMessage("Loaded sample for " + juce::String(mapping.name) + ": " + sampleFile.getFullPathName());
+
+    return true;
+}
+
+juce::File MainComponent::findSampleFile(const juce::String& filename) const
+{
+    auto sampleFile = juce::File::getCurrentWorkingDirectory()
+                          .getChildFile("assets")
+                          .getChildFile("samples")
+                          .getChildFile(filename);
+
+    if (sampleFile.existsAsFile())
+        return sampleFile;
+
+    auto searchDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                         .getParentDirectory();
+
+    for (int i = 0; i < 8; ++i)
+    {
+        auto candidate = searchDir.getChildFile("assets")
+                                  .getChildFile("samples")
+                                  .getChildFile(filename);
+
+        if (candidate.existsAsFile())
+            return candidate;
+
+        searchDir = searchDir.getParentDirectory();
+    }
+
+    return sampleFile;
 }
 
 bool MainComponent::getMappingForNote(int note, DrumMapping& mapping) const
@@ -335,64 +379,95 @@ bool MainComponent::getMappingForNote(int note, DrumMapping& mapping) const
     switch (note)
     {
         case 36:
-            mapping = { 36, "Kick", VoiceType::Kick, 140.0, 45.0, 0.22, 0 };
+            mapping = { 36, "Kick", VoiceType::Kick, 140.0, 45.0, 0.22, 0, "kick.wav" };
             return true;
 
         case 38:
-            mapping = { 38, "Snare Head", VoiceType::Snare, 220.0, 170.0, 0.20, 0 };
+            mapping = { 38, "Snare Head", VoiceType::Snare, 220.0, 170.0, 0.20, 0, "snare_head.wav" };
             return true;
 
         case 37:
-            mapping = { 37, "Snare Rim", VoiceType::Snare, 320.0, 220.0, 0.12, 0 };
+            mapping = { 37, "Snare Rim", VoiceType::Snare, 320.0, 220.0, 0.12, 0, "snare_rim.wav" };
             return true;
 
         case 48:
-            mapping = { 48, "Tom 1", VoiceType::Tom, 180.0, 105.0, 0.32, 0 };
+            mapping = { 48, "Tom 1", VoiceType::Tom, 180.0, 105.0, 0.32, 0, "tom_1.wav" };
             return true;
 
         case 45:
-            mapping = { 45, "Tom 2", VoiceType::Tom, 145.0, 85.0, 0.34, 0 };
+            mapping = { 45, "Tom 2", VoiceType::Tom, 145.0, 85.0, 0.34, 0, "tom_2.wav" };
             return true;
 
         case 43:
-            mapping = { 43, "Floor Tom", VoiceType::Tom, 115.0, 65.0, 0.38, 0 };
+            mapping = { 43, "Floor Tom", VoiceType::Tom, 115.0, 65.0, 0.38, 0, "floor_tom.wav" };
             return true;
 
         case 42:
-            mapping = { 42, "Hi-hat Closed", VoiceType::HiHat, 7000.0, 7000.0, 0.08, 1 };
+            mapping = { 42, "Hi-hat Closed", VoiceType::HiHat, 7000.0, 7000.0, 0.08, 1, "hihat_closed.wav" };
             return true;
 
         case 46:
-            mapping = { 46, "Hi-hat Open", VoiceType::HiHat, 6000.0, 6000.0, 0.45, 1 };
+            mapping = { 46, "Hi-hat Open", VoiceType::HiHat, 6000.0, 6000.0, 0.45, 1, "hihat_open.wav" };
             return true;
 
         case 44:
-            mapping = { 44, "Hi-hat Pedal", VoiceType::PedalHiHat, 6500.0, 6500.0, 0.12, 1 };
+            mapping = { 44, "Hi-hat Pedal", VoiceType::PedalHiHat, 6500.0, 6500.0, 0.12, 1, "hihat_pedal.wav" };
             return true;
 
         case 49:
-            mapping = { 49, "Crash 1 Bow", VoiceType::Cymbal, 650.0, 650.0, 1.35, 2 };
+            mapping = { 49, "Crash 1 Bow", VoiceType::Cymbal, 650.0, 650.0, 1.35, 2, "crash_1_bow.wav" };
             return true;
 
         case 55:
-            mapping = { 55, "Crash 1 Edge", VoiceType::Cymbal, 780.0, 780.0, 1.20, 2 };
+            mapping = { 55, "Crash 1 Edge", VoiceType::Cymbal, 780.0, 780.0, 1.20, 2, "crash_1_edge.wav" };
             return true;
 
         case 57:
-            mapping = { 57, "Crash 2", VoiceType::Cymbal, 720.0, 720.0, 1.45, 3 };
+            mapping = { 57, "Crash 2", VoiceType::Cymbal, 720.0, 720.0, 1.45, 3, "crash_2.wav" };
             return true;
 
         case 51:
-            mapping = { 51, "Ride Bow", VoiceType::Ride, 480.0, 480.0, 1.30, 4 };
+            mapping = { 51, "Ride Bow", VoiceType::Ride, 480.0, 480.0, 1.30, 4, "ride_bow.wav" };
             return true;
 
         case 59:
-            mapping = { 59, "Ride Edge", VoiceType::Ride, 620.0, 620.0, 1.10, 4 };
+            mapping = { 59, "Ride Edge", VoiceType::Ride, 620.0, 620.0, 1.10, 4, "ride_edge.wav" };
             return true;
 
         default:
             return false;
     }
+}
+
+float MainComponent::getGainForVoiceType(VoiceType type, float velocity) const
+{
+    const float safeVelocity = juce::jlimit(0.0f, 1.0f, velocity);
+
+    switch (type)
+    {
+        case VoiceType::Kick:
+            return juce::jmap(safeVelocity, 0.15f, 0.95f);
+
+        case VoiceType::Snare:
+            return juce::jmap(safeVelocity, 0.12f, 0.85f);
+
+        case VoiceType::Tom:
+            return juce::jmap(safeVelocity, 0.12f, 0.85f);
+
+        case VoiceType::HiHat:
+            return juce::jmap(safeVelocity, 0.06f, 0.45f);
+
+        case VoiceType::PedalHiHat:
+            return juce::jmap(safeVelocity, 0.08f, 0.55f);
+
+        case VoiceType::Cymbal:
+            return juce::jmap(safeVelocity, 0.08f, 0.55f);
+
+        case VoiceType::Ride:
+            return juce::jmap(safeVelocity, 0.07f, 0.45f);
+    }
+
+    return safeVelocity;
 }
 
 void MainComponent::enqueueNoteEvent(int note, float velocity)
@@ -449,6 +524,7 @@ void MainComponent::triggerDrumVoice(int note, float velocity)
     voice->chokeGroup = mapping.chokeGroup;
     voice->type = mapping.type;
     voice->velocity = safeVelocity;
+    voice->gain = getGainForVoiceType(mapping.type, safeVelocity);
     voice->phase = 0.0;
     voice->startFrequency = mapping.startFrequency;
     voice->endFrequency = mapping.endFrequency;
@@ -458,54 +534,27 @@ void MainComponent::triggerDrumVoice(int note, float velocity)
     voice->sampleReadPosition = 0.0;
     voice->samplePositionIncrement = 1.0;
 
-    if (note == 36 && kickSampleLoaded)
+    if (note >= 0 && note < static_cast<int>(sampleSlots.size()))
     {
-        voice->useSample = true;
-        voice->sampleBuffer = &kickSampleBuffer;
-        voice->sampleReadPosition = 0.0;
-        voice->samplePositionIncrement = kickSampleRate > 0.0
-                                        ? kickSampleRate / currentSampleRate
-                                        : 1.0;
+        const auto& slot = sampleSlots[static_cast<size_t>(note)];
 
-        voice->durationSamples = juce::jmax(
-            1,
-            static_cast<int>(static_cast<double>(kickSampleBuffer.getNumSamples())
-                             / voice->samplePositionIncrement)
-        );
+        if (slot.loaded)
+        {
+            voice->useSample = true;
+            voice->sampleBuffer = &slot.buffer;
+            voice->sampleReadPosition = 0.0;
+            voice->samplePositionIncrement = slot.sampleRate > 0.0
+                                           ? slot.sampleRate / currentSampleRate
+                                           : 1.0;
 
-        voice->gain = juce::jmap(safeVelocity, 0.20f, 1.00f);
-        return;
-    }
+            voice->durationSamples = juce::jmax(
+                1,
+                static_cast<int>(static_cast<double>(slot.buffer.getNumSamples())
+                                 / voice->samplePositionIncrement)
+            );
 
-    switch (mapping.type)
-    {
-        case VoiceType::Kick:
-            voice->gain = juce::jmap(safeVelocity, 0.15f, 0.95f);
-            break;
-
-        case VoiceType::Snare:
-            voice->gain = juce::jmap(safeVelocity, 0.12f, 0.85f);
-            break;
-
-        case VoiceType::Tom:
-            voice->gain = juce::jmap(safeVelocity, 0.12f, 0.85f);
-            break;
-
-        case VoiceType::HiHat:
-            voice->gain = juce::jmap(safeVelocity, 0.06f, 0.45f);
-            break;
-
-        case VoiceType::PedalHiHat:
-            voice->gain = juce::jmap(safeVelocity, 0.08f, 0.55f);
-            break;
-
-        case VoiceType::Cymbal:
-            voice->gain = juce::jmap(safeVelocity, 0.08f, 0.55f);
-            break;
-
-        case VoiceType::Ride:
-            voice->gain = juce::jmap(safeVelocity, 0.07f, 0.45f);
-            break;
+            return;
+        }
     }
 }
 

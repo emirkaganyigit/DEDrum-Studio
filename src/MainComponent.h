@@ -44,6 +44,7 @@ private:
         double endFrequency = 50.0;
         double durationSeconds = 0.20;
         int chokeGroup = 0;
+        const char* sampleFilename = "";
     };
 
     struct DrumVoice
@@ -76,6 +77,13 @@ private:
         int velocityScaled = 0;
     };
 
+    struct SampleSlot
+    {
+        juce::AudioBuffer<float> buffer;
+        double sampleRate = 0.0;
+        bool loaded = false;
+    };
+
     static constexpr int maxVoiceCount = 48;
     static constexpr int pendingEventQueueSize = 128;
 
@@ -85,9 +93,12 @@ private:
     void openSelectedMidiInput();
     void closeMidiInput();
 
-    void loadKickSample();
+    void loadAvailableSamples();
+    bool loadSampleForMapping(const DrumMapping& mapping);
+    juce::File findSampleFile(const juce::String& filename) const;
 
     bool getMappingForNote(int note, DrumMapping& mapping) const;
+    float getGainForVoiceType(VoiceType type, float velocity) const;
 
     void enqueueNoteEvent(int note, float velocity);
     bool dequeueNoteEvent(PendingNoteEvent& event);
@@ -117,9 +128,7 @@ private:
     std::unique_ptr<juce::MidiInput> activeMidiInput;
 
     juce::AudioFormatManager audioFormatManager;
-    juce::AudioBuffer<float> kickSampleBuffer;
-    double kickSampleRate = 0.0;
-    bool kickSampleLoaded = false;
+    std::array<SampleSlot, 128> sampleSlots {};
 
     std::atomic<bool> testToneEnabled { false };
 
