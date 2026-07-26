@@ -11,7 +11,7 @@ MainComponent::MainComponent()
     titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     titleLabel.setFont(juce::FontOptions(28.0f, juce::Font::bold));
 
-    statusLabel.setText("Milestone 8: Selectable sample folder.",
+    statusLabel.setText("Milestone 9: Audio settings dialog.",
                         juce::dontSendNotification);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -24,6 +24,12 @@ MainComponent::MainComponent()
         testToneEnabled.store(newState);
 
         testToneButton.setButtonText(newState ? "Test Tone: ON" : "Test Tone: OFF");
+    };
+
+    audioSettingsButton.setButtonText("Audio Settings");
+    audioSettingsButton.onClick = [this]
+    {
+        showAudioSettings();
     };
 
     sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
@@ -64,11 +70,13 @@ MainComponent::MainComponent()
     midiMonitor.setText("MIDI monitor ready.\n"
                         "Select your DED-200 Max MIDI input.\n"
                         "Choose a sample folder or use assets/samples.\n"
+                        "Use Audio Settings to change output device, sample rate, and buffer size.\n"
                         "Missing samples will use synthetic fallback.\n");
 
     addAndMakeVisible(titleLabel);
     addAndMakeVisible(statusLabel);
     addAndMakeVisible(testToneButton);
+    addAndMakeVisible(audioSettingsButton);
 
     addAndMakeVisible(sampleFolderLabel);
     addAndMakeVisible(chooseSampleFolderButton);
@@ -206,7 +214,11 @@ void MainComponent::resized()
     statusLabel.setBounds(area.removeFromTop(30));
 
     area.removeFromTop(14);
-    testToneButton.setBounds(area.removeFromTop(36).withSizeKeepingCentre(220, 36));
+
+    auto topButtonRow = area.removeFromTop(36);
+    testToneButton.setBounds(topButtonRow.removeFromLeft(220));
+    topButtonRow.removeFromLeft(12);
+    audioSettingsButton.setBounds(topButtonRow.removeFromLeft(180));
 
     area.removeFromTop(16);
     sampleFolderLabel.setBounds(area.removeFromTop(28));
@@ -361,6 +373,31 @@ void MainComponent::updateSampleFolderLabel()
 {
     sampleFolderLabel.setText("Sample Folder: " + sampleDirectory.getFullPathName(),
                               juce::dontSendNotification);
+}
+
+void MainComponent::showAudioSettings()
+{
+    auto* selector = new juce::AudioDeviceSelectorComponent(deviceManager,
+                                                            0,
+                                                            0,
+                                                            2,
+                                                            2,
+                                                            false,
+                                                            false,
+                                                            true,
+                                                            false);
+
+    selector->setSize(620, 420);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(selector);
+    options.dialogTitle = "Audio Settings";
+    options.dialogBackgroundColour = juce::Colour(0xff202020);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+
+    options.launchAsync();
 }
 
 void MainComponent::loadAvailableSamples()

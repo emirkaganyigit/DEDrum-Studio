@@ -98,6 +98,8 @@ private:
     void reloadSamples();
     void updateSampleFolderLabel();
 
+    void showAudioSettings();
+
     void loadAvailableSamples();
     bool loadSampleForMapping(const DrumMapping& mapping);
     juce::File findSampleFile(const juce::String& filename) const;
@@ -123,6 +125,7 @@ private:
     juce::Label statusLabel;
 
     juce::TextButton testToneButton;
+    juce::TextButton audioSettingsButton;
 
     juce::Label sampleFolderLabel;
     juce::TextButton chooseSampleFolderButton;
