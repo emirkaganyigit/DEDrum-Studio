@@ -1,28 +1,90 @@
 {
-  "name": "Example Kit",
-  "description": "Placeholder kit definition for DEDrum Studio.",
-  "mapping": {
-    "36": "kick",
-    "38": "snare",
-    "42": "hihat_closed",
-    "46": "hihat_open",
-    "44": "hihat_pedal",
-    "48": "tom1",
-    "45": "tom2",
-    "43": "tom3",
-    "49": "crash",
-    "51": "ride"
-  },
-  "samples": {
-    "kick": [],
-    "snare": [],
-    "hihat_closed": [],
-    "hihat_open": [],
-    "hihat_pedal": [],
-    "tom1": [],
-    "tom2": [],
-    "tom3": [],
-    "crash": [],
-    "ride": []
-  }
+  "name": "DED-200 Max Example Kit",
+  "midiChannel": 10,
+  "mappings": [
+    {
+      "name": "kick",
+      "note": 36,
+      "sample": "assets/samples/kick.wav",
+      "chokeGroup": null
+    },
+    {
+      "name": "snare_head",
+      "note": 38,
+      "sample": "assets/samples/snare_head.wav",
+      "chokeGroup": null
+    },
+    {
+      "name": "snare_rim",
+      "note": 37,
+      "sample": "assets/samples/snare_rim.wav",
+      "chokeGroup": null
+    },
+    {
+      "name": "tom_1",
+      "note": 48,
+      "sample": "assets/samples/tom_1.wav",
+      "chokeGroup": null
+    },
+    {
+      "name": "tom_2",
+      "note": 45,
+      "sample": "assets/samples/tom_2.wav",
+      "chokeGroup": null
+    },
+    {
+      "name": "floor_tom",
+      "note": 43,
+      "sample": "assets/samples/floor_tom.wav",
+      "chokeGroup": null
+    },
+    {
+      "name": "hihat_closed",
+      "note": 42,
+      "sample": "assets/samples/hihat_closed.wav",
+      "chokeGroup": "hihat"
+    },
+    {
+      "name": "hihat_open",
+      "note": 46,
+      "sample": "assets/samples/hihat_open.wav",
+      "chokeGroup": "hihat"
+    },
+    {
+      "name": "hihat_pedal",
+      "note": 44,
+      "sample": "assets/samples/hihat_pedal.wav",
+      "chokeGroup": "hihat"
+    },
+    {
+      "name": "crash_1_bow",
+      "note": 49,
+      "sample": "assets/samples/crash_1_bow.wav",
+      "chokeGroup": "crash_1"
+    },
+    {
+      "name": "crash_1_edge",
+      "note": 55,
+      "sample": "assets/samples/crash_1_edge.wav",
+      "chokeGroup": "crash_1"
+    },
+    {
+      "name": "crash_2",
+      "note": 57,
+      "sample": "assets/samples/crash_2.wav",
+      "chokeGroup": "crash_2"
+    },
+    {
+      "name": "ride_bow",
+      "note": 51,
+      "sample": "assets/samples/ride_bow.wav",
+      "chokeGroup": "ride"
+    },
+    {
+      "name": "ride_edge",
+      "note": 59,
+      "sample": "assets/samples/ride_edge.wav",
+      "chokeGroup": "ride"
+    }
+  ]
 }
