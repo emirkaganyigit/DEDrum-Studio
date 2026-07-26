@@ -99,6 +99,8 @@ private:
     void updateSampleFolderLabel();
 
     void showAudioSettings();
+    void requestStopAllVoices();
+    void stopAllActiveVoices();
 
     void loadAvailableSamples();
     bool loadSampleForMapping(const DrumMapping& mapping);
@@ -126,6 +128,9 @@ private:
 
     juce::TextButton testToneButton;
     juce::TextButton audioSettingsButton;
+    juce::Label masterVolumeLabel;
+    juce::Slider masterVolumeSlider;
+    juce::TextButton panicButton;
 
     juce::Label sampleFolderLabel;
     juce::TextButton chooseSampleFolderButton;
@@ -146,6 +151,8 @@ private:
     std::array<SampleSlot, 128> sampleSlots {};
 
     std::atomic<bool> testToneEnabled { false };
+    std::atomic<float> masterGain { 0.85f };
+    std::atomic<bool> stopAllVoicesRequested { false };
 
     std::array<PendingNoteEvent, pendingEventQueueSize> pendingNoteEvents {};
     std::atomic<int> pendingWriteIndex { 0 };

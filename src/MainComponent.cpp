@@ -31,6 +31,23 @@ MainComponent::MainComponent()
     {
         showAudioSettings();
     };
+    masterVolumeLabel.setText("Master Volume:", juce::dontSendNotification);
+    masterVolumeLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    masterVolumeSlider.setRange(0.0, 1.25, 0.01);
+    masterVolumeSlider.setValue(0.85, juce::dontSendNotification);
+    masterVolumeSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
+    masterVolumeSlider.setNumDecimalPlacesToDisplay(2);
+    masterVolumeSlider.onValueChange = [this]
+    {
+        masterGain.store(static_cast<float>(masterVolumeSlider.getValue()));
+    };
+
+    panicButton.setButtonText("Panic");
+    panicButton.onClick = [this]
+    {
+        requestStopAllVoices();
+    };
 
     sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
     sampleFolderLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -77,7 +94,9 @@ MainComponent::MainComponent()
     addAndMakeVisible(statusLabel);
     addAndMakeVisible(testToneButton);
     addAndMakeVisible(audioSettingsButton);
-
+    addAndMakeVisible(masterVolumeLabel);
+    addAndMakeVisible(masterVolumeSlider);
+    addAndMakeVisible(panicButton);
     addAndMakeVisible(sampleFolderLabel);
     addAndMakeVisible(chooseSampleFolderButton);
     addAndMakeVisible(reloadSamplesButton);
@@ -125,10 +144,13 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 
     buffer->clear(bufferToFill.startSample, bufferToFill.numSamples);
 
+    if (stopAllVoicesRequested.exchange(false))
+        stopAllActiveVoices();
+
     PendingNoteEvent event;
 
     while (dequeueNoteEvent(event))
-        triggerDrumVoice(event.note, static_cast<float>(event.velocityScaled) / 1000.0f);
+    triggerDrumVoice(event.note, static_cast<float>(event.velocityScaled) / 1000.0f);
 
     for (int sample = 0; sample < bufferToFill.numSamples; ++sample)
     {
@@ -147,7 +169,8 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
         for (auto& voice : voices)
             currentSample += getNextVoiceSample(voice);
 
-        currentSample = juce::jlimit(-1.0f, 1.0f, currentSample * 0.85f);
+        const float outputGain = masterGain.load(std::memory_order_relaxed);
+        currentSample = juce::jlimit(-1.0f, 1.0f, currentSample * outputGain);
 
         for (int channel = 0; channel < buffer->getNumChannels(); ++channel)
         {
@@ -216,9 +239,17 @@ void MainComponent::resized()
     area.removeFromTop(14);
 
     auto topButtonRow = area.removeFromTop(36);
-    testToneButton.setBounds(topButtonRow.removeFromLeft(220));
+    testToneButton.setBounds(topButtonRow.removeFromLeft(180));
     topButtonRow.removeFromLeft(12);
     audioSettingsButton.setBounds(topButtonRow.removeFromLeft(180));
+    topButtonRow.removeFromLeft(12);
+    panicButton.setBounds(topButtonRow.removeFromLeft(110));
+
+    area.removeFromTop(12);
+
+    auto masterRow = area.removeFromTop(36);
+    masterVolumeLabel.setBounds(masterRow.removeFromLeft(130));
+    masterVolumeSlider.setBounds(masterRow.removeFromLeft(360));
 
     area.removeFromTop(16);
     sampleFolderLabel.setBounds(area.removeFromTop(28));
@@ -376,6 +407,7 @@ void MainComponent::updateSampleFolderLabel()
 }
 
 void MainComponent::showAudioSettings()
+
 {
     auto* selector = new juce::AudioDeviceSelectorComponent(deviceManager,
                                                             0,
@@ -399,7 +431,20 @@ void MainComponent::showAudioSettings()
 
     options.launchAsync();
 }
+void MainComponent::requestStopAllVoices()
+{
+    stopAllVoicesRequested.store(true);
+    appendMidiLogMessage("Panic requested. Active voices will be stopped.");
+}
 
+void MainComponent::stopAllActiveVoices()
+{
+    for (auto& voice : voices)
+        voice.active = false;
+
+    const int writeIndex = pendingWriteIndex.load(std::memory_order_acquire);
+    pendingReadIndex.store(writeIndex, std::memory_order_release);
+}
 void MainComponent::loadAvailableSamples()
 {
     for (auto& voice : voices)
