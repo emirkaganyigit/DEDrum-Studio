@@ -2,8 +2,10 @@
 
 #include <JuceHeader.h>
 #include <atomic>
+#include <memory>
 
-class MainComponent final : public juce::AudioAppComponent
+class MainComponent final : public juce::AudioAppComponent,
+                            public juce::MidiInputCallback
 {
 public:
     MainComponent();
@@ -13,15 +15,34 @@ public:
     void getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill) override;
     void releaseResources() override;
 
+    void handleIncomingMidiMessage(juce::MidiInput* source,
+                                   const juce::MidiMessage& message) override;
+
     void paint(juce::Graphics& g) override;
     void resized() override;
 
 private:
     void updatePhaseDelta();
 
+    void refreshMidiInputList();
+    void openSelectedMidiInput();
+    void closeMidiInput();
+
+    juce::String formatMidiMessage(const juce::MidiMessage& message) const;
+    void appendMidiLogMessage(const juce::String& text);
+
     juce::Label titleLabel;
     juce::Label statusLabel;
+
     juce::TextButton testToneButton;
+
+    juce::Label midiInputLabel;
+    juce::ComboBox midiInputBox;
+    juce::TextButton refreshMidiButton;
+    juce::TextEditor midiMonitor;
+
+    juce::Array<juce::MidiDeviceInfo> availableMidiInputs;
+    std::unique_ptr<juce::MidiInput> activeMidiInput;
 
     std::atomic<bool> testToneEnabled { false };
 
