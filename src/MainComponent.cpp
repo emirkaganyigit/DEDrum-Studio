@@ -1,17 +1,19 @@
 #include "MainComponent.h"
 
+#include <cmath>
+
 MainComponent::MainComponent()
 {
     titleLabel.setText("DEDrum Studio", juce::dontSendNotification);
     titleLabel.setJustificationType(juce::Justification::centred);
     titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
-    titleLabel.setFont(juce::Font(28.0f, juce::Font::bold));
+    titleLabel.setFont(juce::FontOptions(28.0f, juce::Font::bold));
 
-    statusLabel.setText("Milestone 3: MIDI input monitor.",
+    statusLabel.setText("Milestone 4: Velocity-sensitive MIDI kick trigger.",
                         juce::dontSendNotification);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-    statusLabel.setFont(juce::Font(16.0f));
+    statusLabel.setFont(juce::FontOptions(16.0f));
 
     testToneButton.setButtonText("Test Tone: OFF");
     testToneButton.onClick = [this]
@@ -42,7 +44,9 @@ MainComponent::MainComponent()
     midiMonitor.setCaretVisible(false);
     midiMonitor.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff101010));
     midiMonitor.setColour(juce::TextEditor::textColourId, juce::Colours::lightgreen);
-    midiMonitor.setText("MIDI monitor ready.\nConnect DED-200 Max via USB and select it from the MIDI input list.\n");
+    midiMonitor.setText("MIDI monitor ready.\n"
+                        "Select your DED-200 Max MIDI input.\n"
+                        "Kick note 36 will trigger a velocity-sensitive synthetic kick sound.\n");
 
     addAndMakeVisible(titleLabel);
     addAndMakeVisible(statusLabel);
@@ -69,8 +73,16 @@ MainComponent::~MainComponent()
 void MainComponent::prepareToPlay(int, double sampleRate)
 {
     currentSampleRate = sampleRate;
+
     phase = 0.0;
     updatePhaseDelta();
+
+    kickActive = false;
+    kickSamplePosition = 0;
+    kickDurationSamples = juce::jmax(1, static_cast<int>(0.20 * currentSampleRate));
+    kickPhase = 0.0;
+    kickGain = 0.0f;
+    kickVelocity = 1.0f;
 }
 
 void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
@@ -82,12 +94,29 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 
     buffer->clear(bufferToFill.startSample, bufferToFill.numSamples);
 
-    if (! testToneEnabled.load())
-        return;
+    if (kickTriggerPending.exchange(false))
+    {
+        const int velocityScaled = pendingKickVelocityScaled.exchange(1000);
+        triggerKick(static_cast<float>(velocityScaled) / 1000.0f);
+    }
 
     for (int sample = 0; sample < bufferToFill.numSamples; ++sample)
     {
-        const auto currentSample = static_cast<float>(std::sin(phase) * testToneGain);
+        float currentSample = 0.0f;
+
+        if (testToneEnabled.load())
+        {
+            currentSample += static_cast<float>(std::sin(phase) * testToneGain);
+
+            phase += phaseDelta;
+
+            if (phase >= juce::MathConstants<double>::twoPi)
+                phase -= juce::MathConstants<double>::twoPi;
+        }
+
+        currentSample += getNextKickSample();
+
+        currentSample = juce::jlimit(-1.0f, 1.0f, currentSample);
 
         for (int channel = 0; channel < buffer->getNumChannels(); ++channel)
         {
@@ -95,11 +124,6 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
                               bufferToFill.startSample + sample,
                               currentSample);
         }
-
-        phase += phaseDelta;
-
-        if (phase >= juce::MathConstants<double>::twoPi)
-            phase -= juce::MathConstants<double>::twoPi;
     }
 }
 
@@ -109,7 +133,22 @@ void MainComponent::releaseResources()
 
 void MainComponent::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message)
 {
-    const auto formattedMessage = formatMidiMessage(message);
+    bool kickWasTriggered = false;
+
+    if (message.isNoteOn() && message.getNoteNumber() == 36)
+    {
+        const float velocity = juce::jlimit(0.0f, 1.0f, message.getFloatVelocity());
+        const int velocityScaled = juce::roundToInt(velocity * 1000.0f);
+
+        pendingKickVelocityScaled.store(velocityScaled);
+        kickTriggerPending.store(true);
+        kickWasTriggered = true;
+    }
+
+    auto formattedMessage = formatMidiMessage(message);
+
+    if (kickWasTriggered)
+        formattedMessage += "  <-- KICK TRIGGER";
 
     juce::Component::SafePointer<MainComponent> safeThis(this);
 
@@ -273,4 +312,68 @@ void MainComponent::appendMidiLogMessage(const juce::String& text)
 {
     midiMonitor.moveCaretToEnd();
     midiMonitor.insertTextAtCaret(text + "\n");
+}
+
+void MainComponent::triggerKick(float velocity)
+{
+    kickActive = true;
+    kickSamplePosition = 0;
+    kickPhase = 0.0;
+
+    kickVelocity = juce::jlimit(0.0f, 1.0f, velocity);
+
+    // Hafif vuruşlar tamamen kaybolmasın diye minimum gain veriyoruz.
+    kickGain = juce::jmap(kickVelocity, 0.0f, 1.0f, 0.15f, 0.95f);
+
+    kickDurationSamples = juce::jmax(1, static_cast<int>(0.20 * currentSampleRate));
+}
+
+float MainComponent::getNextKickSample()
+{
+    if (! kickActive)
+        return 0.0f;
+
+    const auto progress = static_cast<double>(kickSamplePosition)
+                        / static_cast<double>(kickDurationSamples);
+
+    const double startFrequency = juce::jmap(static_cast<double>(kickVelocity),
+                                             0.0, 1.0,
+                                             80.0, 180.0);
+
+    const double endFrequency = juce::jmap(static_cast<double>(kickVelocity),
+                                           0.0, 1.0,
+                                           45.0, 65.0);
+
+    const double frequency = startFrequency * std::pow(endFrequency / startFrequency, progress);
+
+    const double envelopeSpeed = juce::jmap(static_cast<double>(kickVelocity),
+                                            0.0, 1.0,
+                                            7.0, 12.0);
+
+    const double amplitudeEnvelope = std::exp(-progress * envelopeSpeed);
+
+    auto output = static_cast<float>(std::sin(kickPhase) * amplitudeEnvelope * kickGain);
+
+    const int clickLengthSamples = juce::jmax(1, static_cast<int>(0.005 * currentSampleRate));
+
+    if (kickSamplePosition < clickLengthSamples)
+    {
+        const float clickProgress = static_cast<float>(kickSamplePosition)
+                                  / static_cast<float>(clickLengthSamples);
+
+        const float clickAmount = juce::jmap(kickVelocity, 0.03f, 0.30f);
+        output += (1.0f - clickProgress) * kickGain * clickAmount;
+    }
+
+    kickPhase += juce::MathConstants<double>::twoPi * frequency / currentSampleRate;
+
+    if (kickPhase >= juce::MathConstants<double>::twoPi)
+        kickPhase -= juce::MathConstants<double>::twoPi;
+
+    ++kickSamplePosition;
+
+    if (kickSamplePosition >= kickDurationSamples)
+        kickActive = false;
+
+    return output;
 }

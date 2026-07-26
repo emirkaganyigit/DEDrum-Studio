@@ -31,6 +31,9 @@ private:
     juce::String formatMidiMessage(const juce::MidiMessage& message) const;
     void appendMidiLogMessage(const juce::String& text);
 
+    void triggerKick(float velocity);
+    float getNextKickSample();
+
     juce::Label titleLabel;
     juce::Label statusLabel;
 
@@ -46,11 +49,22 @@ private:
 
     std::atomic<bool> testToneEnabled { false };
 
+    std::atomic<bool> kickTriggerPending { false };
+    std::atomic<int> pendingKickVelocityScaled { 0 };
+
     double currentSampleRate = 44100.0;
+
     double phase = 0.0;
     double phaseDelta = 0.0;
     double testToneFrequency = 440.0;
     float testToneGain = 0.05f;
+
+    bool kickActive = false;
+    int kickSamplePosition = 0;
+    int kickDurationSamples = 1;
+    double kickPhase = 0.0;
+    float kickGain = 0.0f;
+    float kickVelocity = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
