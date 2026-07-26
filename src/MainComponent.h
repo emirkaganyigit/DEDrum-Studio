@@ -1,7 +1,9 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 
 class MainComponent final : public juce::AudioAppComponent,
@@ -22,17 +24,76 @@ public:
     void resized() override;
 
 private:
+    enum class VoiceType
+    {
+        Kick,
+        Snare,
+        Tom,
+        HiHat,
+        PedalHiHat,
+        Cymbal,
+        Ride
+    };
+
+    struct DrumMapping
+    {
+        int note = 0;
+        const char* name = "";
+        VoiceType type = VoiceType::Kick;
+        double startFrequency = 100.0;
+        double endFrequency = 50.0;
+        double durationSeconds = 0.20;
+        int chokeGroup = 0;
+    };
+
+    struct DrumVoice
+    {
+        bool active = false;
+
+        int note = 0;
+        int samplePosition = 0;
+        int durationSamples = 1;
+        int chokeGroup = 0;
+
+        VoiceType type = VoiceType::Kick;
+
+        float velocity = 1.0f;
+        float gain = 0.0f;
+
+        double phase = 0.0;
+        double startFrequency = 100.0;
+        double endFrequency = 50.0;
+    };
+
+    struct PendingNoteEvent
+    {
+        int note = 0;
+        int velocityScaled = 0;
+    };
+
+    static constexpr int maxVoiceCount = 48;
+    static constexpr int pendingEventQueueSize = 128;
+
     void updatePhaseDelta();
 
     void refreshMidiInputList();
     void openSelectedMidiInput();
     void closeMidiInput();
 
+    bool getMappingForNote(int note, DrumMapping& mapping) const;
+
+    void enqueueNoteEvent(int note, float velocity);
+    bool dequeueNoteEvent(PendingNoteEvent& event);
+
+    void triggerDrumVoice(int note, float velocity);
+    DrumVoice* findVoiceToUse();
+    void stopVoicesInChokeGroup(int chokeGroup);
+
+    float getNextVoiceSample(DrumVoice& voice);
+    float getNextNoiseSample();
+
     juce::String formatMidiMessage(const juce::MidiMessage& message) const;
     void appendMidiLogMessage(const juce::String& text);
-
-    void triggerKick(float velocity);
-    float getNextKickSample();
 
     juce::Label titleLabel;
     juce::Label statusLabel;
@@ -49,8 +110,11 @@ private:
 
     std::atomic<bool> testToneEnabled { false };
 
-    std::atomic<bool> kickTriggerPending { false };
-    std::atomic<int> pendingKickVelocityScaled { 0 };
+    std::array<PendingNoteEvent, pendingEventQueueSize> pendingNoteEvents {};
+    std::atomic<int> pendingWriteIndex { 0 };
+    std::atomic<int> pendingReadIndex { 0 };
+
+    std::array<DrumVoice, maxVoiceCount> voices {};
 
     double currentSampleRate = 44100.0;
 
@@ -59,12 +123,7 @@ private:
     double testToneFrequency = 440.0;
     float testToneGain = 0.05f;
 
-    bool kickActive = false;
-    int kickSamplePosition = 0;
-    int kickDurationSamples = 1;
-    double kickPhase = 0.0;
-    float kickGain = 0.0f;
-    float kickVelocity = 1.0f;
+    std::uint32_t noiseState = 0x12345678u;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

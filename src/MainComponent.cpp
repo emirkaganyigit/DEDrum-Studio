@@ -9,7 +9,7 @@ MainComponent::MainComponent()
     titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     titleLabel.setFont(juce::FontOptions(28.0f, juce::Font::bold));
 
-    statusLabel.setText("Milestone 4: Velocity-sensitive MIDI kick trigger.",
+    statusLabel.setText("Milestone 5: Generic MIDI drum voice engine.",
                         juce::dontSendNotification);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -46,7 +46,7 @@ MainComponent::MainComponent()
     midiMonitor.setColour(juce::TextEditor::textColourId, juce::Colours::lightgreen);
     midiMonitor.setText("MIDI monitor ready.\n"
                         "Select your DED-200 Max MIDI input.\n"
-                        "Kick note 36 will trigger a velocity-sensitive synthetic kick sound.\n");
+                        "Mapped drum notes will trigger temporary synthetic sounds.\n");
 
     addAndMakeVisible(titleLabel);
     addAndMakeVisible(statusLabel);
@@ -77,12 +77,11 @@ void MainComponent::prepareToPlay(int, double sampleRate)
     phase = 0.0;
     updatePhaseDelta();
 
-    kickActive = false;
-    kickSamplePosition = 0;
-    kickDurationSamples = juce::jmax(1, static_cast<int>(0.20 * currentSampleRate));
-    kickPhase = 0.0;
-    kickGain = 0.0f;
-    kickVelocity = 1.0f;
+    pendingWriteIndex.store(0);
+    pendingReadIndex.store(0);
+
+    for (auto& voice : voices)
+        voice.active = false;
 }
 
 void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
@@ -94,11 +93,10 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 
     buffer->clear(bufferToFill.startSample, bufferToFill.numSamples);
 
-    if (kickTriggerPending.exchange(false))
-    {
-        const int velocityScaled = pendingKickVelocityScaled.exchange(1000);
-        triggerKick(static_cast<float>(velocityScaled) / 1000.0f);
-    }
+    PendingNoteEvent event;
+
+    while (dequeueNoteEvent(event))
+        triggerDrumVoice(event.note, static_cast<float>(event.velocityScaled) / 1000.0f);
 
     for (int sample = 0; sample < bufferToFill.numSamples; ++sample)
     {
@@ -114,9 +112,10 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
                 phase -= juce::MathConstants<double>::twoPi;
         }
 
-        currentSample += getNextKickSample();
+        for (auto& voice : voices)
+            currentSample += getNextVoiceSample(voice);
 
-        currentSample = juce::jlimit(-1.0f, 1.0f, currentSample);
+        currentSample = juce::jlimit(-1.0f, 1.0f, currentSample * 0.85f);
 
         for (int channel = 0; channel < buffer->getNumChannels(); ++channel)
         {
@@ -133,22 +132,25 @@ void MainComponent::releaseResources()
 
 void MainComponent::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message)
 {
-    bool kickWasTriggered = false;
+    juce::String triggerName;
 
-    if (message.isNoteOn() && message.getNoteNumber() == 36)
+    if (message.isNoteOn())
     {
-        const float velocity = juce::jlimit(0.0f, 1.0f, message.getFloatVelocity());
-        const int velocityScaled = juce::roundToInt(velocity * 1000.0f);
+        DrumMapping mapping;
 
-        pendingKickVelocityScaled.store(velocityScaled);
-        kickTriggerPending.store(true);
-        kickWasTriggered = true;
+        if (getMappingForNote(message.getNoteNumber(), mapping))
+        {
+            const float velocity = juce::jlimit(0.0f, 1.0f, message.getFloatVelocity());
+
+            enqueueNoteEvent(message.getNoteNumber(), velocity);
+            triggerName = mapping.name;
+        }
     }
 
     auto formattedMessage = formatMidiMessage(message);
 
-    if (kickWasTriggered)
-        formattedMessage += "  <-- KICK TRIGGER";
+    if (triggerName.isNotEmpty())
+        formattedMessage += "  <-- TRIGGER: " + triggerName;
 
     juce::Component::SafePointer<MainComponent> safeThis(this);
 
@@ -257,6 +259,320 @@ void MainComponent::closeMidiInput()
     }
 }
 
+bool MainComponent::getMappingForNote(int note, DrumMapping& mapping) const
+{
+    switch (note)
+    {
+        case 36:
+            mapping = { 36, "Kick", VoiceType::Kick, 140.0, 45.0, 0.22, 0 };
+            return true;
+
+        case 38:
+            mapping = { 38, "Snare Head", VoiceType::Snare, 220.0, 170.0, 0.20, 0 };
+            return true;
+
+        case 37:
+            mapping = { 37, "Snare Rim", VoiceType::Snare, 320.0, 220.0, 0.12, 0 };
+            return true;
+
+        case 48:
+            mapping = { 48, "Tom 1", VoiceType::Tom, 180.0, 105.0, 0.32, 0 };
+            return true;
+
+        case 45:
+            mapping = { 45, "Tom 2", VoiceType::Tom, 145.0, 85.0, 0.34, 0 };
+            return true;
+
+        case 43:
+            mapping = { 43, "Floor Tom", VoiceType::Tom, 115.0, 65.0, 0.38, 0 };
+            return true;
+
+        case 42:
+            mapping = { 42, "Hi-hat Closed", VoiceType::HiHat, 7000.0, 7000.0, 0.08, 1 };
+            return true;
+
+        case 46:
+            mapping = { 46, "Hi-hat Open", VoiceType::HiHat, 6000.0, 6000.0, 0.45, 1 };
+            return true;
+
+        case 44:
+            mapping = { 44, "Hi-hat Pedal", VoiceType::PedalHiHat, 6500.0, 6500.0, 0.12, 1 };
+            return true;
+
+        case 49:
+            mapping = { 49, "Crash 1 Bow", VoiceType::Cymbal, 650.0, 650.0, 1.35, 2 };
+            return true;
+
+        case 55:
+            mapping = { 55, "Crash 1 Edge", VoiceType::Cymbal, 780.0, 780.0, 1.20, 2 };
+            return true;
+
+        case 57:
+            mapping = { 57, "Crash 2", VoiceType::Cymbal, 720.0, 720.0, 1.45, 3 };
+            return true;
+
+        case 51:
+            mapping = { 51, "Ride Bow", VoiceType::Ride, 480.0, 480.0, 1.30, 4 };
+            return true;
+
+        case 59:
+            mapping = { 59, "Ride Edge", VoiceType::Ride, 620.0, 620.0, 1.10, 4 };
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+void MainComponent::enqueueNoteEvent(int note, float velocity)
+{
+    const int writeIndex = pendingWriteIndex.load(std::memory_order_relaxed);
+    const int nextWriteIndex = (writeIndex + 1) % pendingEventQueueSize;
+
+    if (nextWriteIndex == pendingReadIndex.load(std::memory_order_acquire))
+        return;
+
+    pendingNoteEvents[writeIndex].note = note;
+    pendingNoteEvents[writeIndex].velocityScaled =
+        juce::roundToInt(juce::jlimit(0.0f, 1.0f, velocity) * 1000.0f);
+
+    pendingWriteIndex.store(nextWriteIndex, std::memory_order_release);
+}
+
+bool MainComponent::dequeueNoteEvent(PendingNoteEvent& event)
+{
+    const int readIndex = pendingReadIndex.load(std::memory_order_relaxed);
+
+    if (readIndex == pendingWriteIndex.load(std::memory_order_acquire))
+        return false;
+
+    event = pendingNoteEvents[readIndex];
+
+    const int nextReadIndex = (readIndex + 1) % pendingEventQueueSize;
+    pendingReadIndex.store(nextReadIndex, std::memory_order_release);
+
+    return true;
+}
+
+void MainComponent::triggerDrumVoice(int note, float velocity)
+{
+    DrumMapping mapping;
+
+    if (! getMappingForNote(note, mapping))
+        return;
+
+    if (mapping.chokeGroup != 0)
+        stopVoicesInChokeGroup(mapping.chokeGroup);
+
+    auto* voice = findVoiceToUse();
+
+    if (voice == nullptr)
+        return;
+
+    const float safeVelocity = juce::jlimit(0.0f, 1.0f, velocity);
+
+    voice->active = true;
+    voice->note = note;
+    voice->samplePosition = 0;
+    voice->durationSamples = juce::jmax(1, static_cast<int>(mapping.durationSeconds * currentSampleRate));
+    voice->chokeGroup = mapping.chokeGroup;
+    voice->type = mapping.type;
+    voice->velocity = safeVelocity;
+    voice->phase = 0.0;
+    voice->startFrequency = mapping.startFrequency;
+    voice->endFrequency = mapping.endFrequency;
+
+    switch (mapping.type)
+    {
+        case VoiceType::Kick:
+            voice->gain = juce::jmap(safeVelocity, 0.15f, 0.95f);
+            break;
+
+        case VoiceType::Snare:
+            voice->gain = juce::jmap(safeVelocity, 0.12f, 0.85f);
+            break;
+
+        case VoiceType::Tom:
+            voice->gain = juce::jmap(safeVelocity, 0.12f, 0.85f);
+            break;
+
+        case VoiceType::HiHat:
+            voice->gain = juce::jmap(safeVelocity, 0.06f, 0.45f);
+            break;
+
+        case VoiceType::PedalHiHat:
+            voice->gain = juce::jmap(safeVelocity, 0.08f, 0.55f);
+            break;
+
+        case VoiceType::Cymbal:
+            voice->gain = juce::jmap(safeVelocity, 0.08f, 0.55f);
+            break;
+
+        case VoiceType::Ride:
+            voice->gain = juce::jmap(safeVelocity, 0.07f, 0.45f);
+            break;
+    }
+}
+
+MainComponent::DrumVoice* MainComponent::findVoiceToUse()
+{
+    for (auto& voice : voices)
+    {
+        if (! voice.active)
+            return &voice;
+    }
+
+    auto* oldestVoice = &voices[0];
+
+    for (auto& voice : voices)
+    {
+        if (voice.samplePosition > oldestVoice->samplePosition)
+            oldestVoice = &voice;
+    }
+
+    return oldestVoice;
+}
+
+void MainComponent::stopVoicesInChokeGroup(int chokeGroup)
+{
+    for (auto& voice : voices)
+    {
+        if (voice.active && voice.chokeGroup == chokeGroup)
+            voice.active = false;
+    }
+}
+
+float MainComponent::getNextVoiceSample(DrumVoice& voice)
+{
+    if (! voice.active)
+        return 0.0f;
+
+    const auto progress = static_cast<double>(voice.samplePosition)
+                        / static_cast<double>(voice.durationSamples);
+
+    float output = 0.0f;
+
+    switch (voice.type)
+    {
+        case VoiceType::Kick:
+        {
+            const double startFrequency = voice.startFrequency * juce::jmap(static_cast<double>(voice.velocity),
+                                                                            0.0, 1.0,
+                                                                            0.75, 1.15);
+
+            const double endFrequency = voice.endFrequency;
+            const double frequency = startFrequency * std::pow(endFrequency / startFrequency, progress);
+            const double envelope = std::exp(-progress * 9.0);
+
+            output = static_cast<float>(std::sin(voice.phase) * envelope * voice.gain);
+
+            const int clickLengthSamples = juce::jmax(1, static_cast<int>(0.005 * currentSampleRate));
+
+            if (voice.samplePosition < clickLengthSamples)
+            {
+                const float clickProgress = static_cast<float>(voice.samplePosition)
+                                          / static_cast<float>(clickLengthSamples);
+
+                const float clickAmount = juce::jmap(voice.velocity, 0.03f, 0.25f);
+                output += (1.0f - clickProgress) * voice.gain * clickAmount;
+            }
+
+            voice.phase += juce::MathConstants<double>::twoPi * frequency / currentSampleRate;
+            break;
+        }
+
+        case VoiceType::Snare:
+        {
+            const double toneFrequency = voice.startFrequency
+                                       * std::pow(voice.endFrequency / voice.startFrequency, progress);
+
+            const double toneEnvelope = std::exp(-progress * 10.0);
+            const double noiseEnvelope = std::exp(-progress * 8.0);
+
+            const float tone = static_cast<float>(std::sin(voice.phase) * toneEnvelope);
+            const float noise = getNextNoiseSample() * static_cast<float>(noiseEnvelope);
+
+            output = ((tone * 0.35f) + (noise * 0.65f)) * voice.gain;
+
+            voice.phase += juce::MathConstants<double>::twoPi * toneFrequency / currentSampleRate;
+            break;
+        }
+
+        case VoiceType::Tom:
+        {
+            const double frequency = voice.startFrequency
+                                   * std::pow(voice.endFrequency / voice.startFrequency, progress);
+
+            const double envelope = std::exp(-progress * 5.5);
+
+            output = static_cast<float>(std::sin(voice.phase) * envelope * voice.gain);
+
+            voice.phase += juce::MathConstants<double>::twoPi * frequency / currentSampleRate;
+            break;
+        }
+
+        case VoiceType::HiHat:
+        {
+            const double envelope = std::exp(-progress * 12.0);
+            const float noise = getNextNoiseSample();
+
+            output = noise * static_cast<float>(envelope) * voice.gain;
+            break;
+        }
+
+        case VoiceType::PedalHiHat:
+        {
+            const double envelope = std::exp(-progress * 16.0);
+            const float noise = getNextNoiseSample();
+
+            output = noise * static_cast<float>(envelope) * voice.gain;
+            break;
+        }
+
+        case VoiceType::Cymbal:
+        {
+            const double envelope = std::exp(-progress * 4.0);
+            const float noise = getNextNoiseSample();
+
+            const float ring = static_cast<float>(std::sin(voice.phase) * 0.25);
+            output = ((noise * 0.75f) + ring) * static_cast<float>(envelope) * voice.gain;
+
+            voice.phase += juce::MathConstants<double>::twoPi * voice.startFrequency / currentSampleRate;
+            break;
+        }
+
+        case VoiceType::Ride:
+        {
+            const double envelope = std::exp(-progress * 5.0);
+            const float noise = getNextNoiseSample() * 0.45f;
+
+            const float ping = static_cast<float>(std::sin(voice.phase) * 0.55);
+            output = (ping + noise) * static_cast<float>(envelope) * voice.gain;
+
+            voice.phase += juce::MathConstants<double>::twoPi * voice.startFrequency / currentSampleRate;
+            break;
+        }
+    }
+
+    if (voice.phase >= juce::MathConstants<double>::twoPi)
+        voice.phase -= juce::MathConstants<double>::twoPi;
+
+    ++voice.samplePosition;
+
+    if (voice.samplePosition >= voice.durationSamples)
+        voice.active = false;
+
+    return output;
+}
+
+float MainComponent::getNextNoiseSample()
+{
+    noiseState = (noiseState * 1664525u) + 1013904223u;
+
+    const auto value = static_cast<int>((noiseState >> 16u) & 0x7fffu);
+    return (static_cast<float>(value) / 16384.0f) - 1.0f;
+}
+
 juce::String MainComponent::formatMidiMessage(const juce::MidiMessage& message) const
 {
     if (message.isNoteOn())
@@ -312,68 +628,4 @@ void MainComponent::appendMidiLogMessage(const juce::String& text)
 {
     midiMonitor.moveCaretToEnd();
     midiMonitor.insertTextAtCaret(text + "\n");
-}
-
-void MainComponent::triggerKick(float velocity)
-{
-    kickActive = true;
-    kickSamplePosition = 0;
-    kickPhase = 0.0;
-
-    kickVelocity = juce::jlimit(0.0f, 1.0f, velocity);
-
-    // Hafif vuruşlar tamamen kaybolmasın diye minimum gain veriyoruz.
-    kickGain = juce::jmap(kickVelocity, 0.0f, 1.0f, 0.15f, 0.95f);
-
-    kickDurationSamples = juce::jmax(1, static_cast<int>(0.20 * currentSampleRate));
-}
-
-float MainComponent::getNextKickSample()
-{
-    if (! kickActive)
-        return 0.0f;
-
-    const auto progress = static_cast<double>(kickSamplePosition)
-                        / static_cast<double>(kickDurationSamples);
-
-    const double startFrequency = juce::jmap(static_cast<double>(kickVelocity),
-                                             0.0, 1.0,
-                                             80.0, 180.0);
-
-    const double endFrequency = juce::jmap(static_cast<double>(kickVelocity),
-                                           0.0, 1.0,
-                                           45.0, 65.0);
-
-    const double frequency = startFrequency * std::pow(endFrequency / startFrequency, progress);
-
-    const double envelopeSpeed = juce::jmap(static_cast<double>(kickVelocity),
-                                            0.0, 1.0,
-                                            7.0, 12.0);
-
-    const double amplitudeEnvelope = std::exp(-progress * envelopeSpeed);
-
-    auto output = static_cast<float>(std::sin(kickPhase) * amplitudeEnvelope * kickGain);
-
-    const int clickLengthSamples = juce::jmax(1, static_cast<int>(0.005 * currentSampleRate));
-
-    if (kickSamplePosition < clickLengthSamples)
-    {
-        const float clickProgress = static_cast<float>(kickSamplePosition)
-                                  / static_cast<float>(clickLengthSamples);
-
-        const float clickAmount = juce::jmap(kickVelocity, 0.03f, 0.30f);
-        output += (1.0f - clickProgress) * kickGain * clickAmount;
-    }
-
-    kickPhase += juce::MathConstants<double>::twoPi * frequency / currentSampleRate;
-
-    if (kickPhase >= juce::MathConstants<double>::twoPi)
-        kickPhase -= juce::MathConstants<double>::twoPi;
-
-    ++kickSamplePosition;
-
-    if (kickSamplePosition >= kickDurationSamples)
-        kickActive = false;
-
-    return output;
 }
