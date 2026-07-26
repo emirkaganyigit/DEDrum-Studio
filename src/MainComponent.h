@@ -7,7 +7,8 @@
 #include <memory>
 
 class MainComponent final : public juce::AudioAppComponent,
-                            public juce::MidiInputCallback
+                            public juce::MidiInputCallback,
+                            private juce::Timer
 {
 public:
     MainComponent();
@@ -22,6 +23,7 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void timerCallback() override;
 
 private:
     enum class VoiceType
@@ -106,6 +108,7 @@ private:
     void updateSampleFolderLabel();
 
     void showAudioSettings();
+    void updateAudioStatusLabel();
 
     void requestStopAllVoices();
     void stopAllActiveVoices();
@@ -144,6 +147,7 @@ private:
 
     juce::TextButton testToneButton;
     juce::TextButton audioSettingsButton;
+    juce::Label audioStatusLabel;
     juce::Label masterVolumeLabel;
     juce::Slider masterVolumeSlider;
     juce::TextButton panicButton;

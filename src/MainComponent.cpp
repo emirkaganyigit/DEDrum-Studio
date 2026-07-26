@@ -33,6 +33,11 @@ MainComponent::MainComponent()
     {
         showAudioSettings();
     };
+    audioStatusLabel.setText("Audio Status: waiting for audio device...",
+                         juce::dontSendNotification);
+    audioStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+    audioStatusLabel.setFont(juce::FontOptions(14.0f));
+    audioStatusLabel.setJustificationType(juce::Justification::centredLeft);
     masterVolumeLabel.setText("Master Volume:", juce::dontSendNotification);
     masterVolumeLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 
@@ -97,6 +102,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(statusLabel);
     addAndMakeVisible(testToneButton);
     addAndMakeVisible(audioSettingsButton);
+    addAndMakeVisible(audioStatusLabel);
     addAndMakeVisible(masterVolumeLabel);
     addAndMakeVisible(masterVolumeSlider);
     addAndMakeVisible(panicButton);
@@ -118,10 +124,15 @@ MainComponent::MainComponent()
 
     auto savedAudioState = getSavedAudioDeviceState();
     setAudioChannels(0, 2, savedAudioState.get());
+
+    startTimerHz(2);
+    updateAudioStatusLabel();
 }
 
 MainComponent::~MainComponent()
 {
+    stopTimer();
+
     saveSettings();
     closeMidiInput();
     shutdownAudio();
@@ -281,7 +292,10 @@ void MainComponent::resized()
     masterVolumeLabel.setBounds(masterRow.removeFromLeft(130));
     masterVolumeSlider.setBounds(masterRow.removeFromLeft(360));
 
-    area.removeFromTop(16);
+    area.removeFromTop(10);
+    audioStatusLabel.setBounds(area.removeFromTop(42));
+
+    area.removeFromTop(14);
     sampleFolderLabel.setBounds(area.removeFromTop(28));
 
     auto sampleRow = area.removeFromTop(36);
@@ -531,6 +545,56 @@ void MainComponent::showAudioSettings()
     options.resizable = true;
 
     options.launchAsync();
+}
+void MainComponent::timerCallback()
+{
+    updateAudioStatusLabel();
+}
+
+void MainComponent::updateAudioStatusLabel()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+
+    if (device == nullptr)
+    {
+        audioStatusLabel.setText("Audio Status: no active audio device",
+                                 juce::dontSendNotification);
+        return;
+    }
+
+    const double sampleRate = device->getCurrentSampleRate();
+    const int bufferSize = device->getCurrentBufferSizeSamples();
+
+    const double bufferLatencyMs = sampleRate > 0.0
+                                 ? (static_cast<double>(bufferSize) / sampleRate) * 1000.0
+                                 : 0.0;
+
+    const double outputLatencyMs = sampleRate > 0.0
+                                 ? (static_cast<double>(device->getOutputLatencyInSamples()) / sampleRate) * 1000.0
+                                 : 0.0;
+
+    const double cpuPercent = deviceManager.getCpuUsage() * 100.0;
+
+    juce::String status;
+
+    status << "Audio Status: "
+           << device->getTypeName()
+           << " | "
+           << device->getName()
+           << " | "
+           << juce::String(sampleRate, 0)
+           << " Hz | "
+           << bufferSize
+           << " samples | "
+           << juce::String(bufferLatencyMs, 1)
+           << " ms buffer | "
+           << juce::String(outputLatencyMs, 1)
+           << " ms output latency | CPU "
+           << juce::String(cpuPercent, 1)
+           << "%";
+
+    audioStatusLabel.setText(status, juce::dontSendNotification);
+    audioStatusLabel.setTooltip(status);
 }
 void MainComponent::requestStopAllVoices()
 {
