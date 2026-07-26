@@ -138,6 +138,7 @@ private:
     float getNextVoiceSample(DrumVoice& voice);
     float getNextLoadedSample(DrumVoice& voice);
     float getNextNoiseSample();
+    void prepareLimiter();
 
     juce::String formatMidiMessage(const juce::MidiMessage& message) const;
     void appendMidiLogMessage(const juce::String& text);
@@ -196,6 +197,8 @@ private:
     double testToneFrequency = 440.0;
     float testToneGain = 0.05f;
 
+    juce::dsp::Limiter<float> outputLimiter;
+    juce::AudioBuffer<float> limiterWorkBuffer;
     std::uint32_t noiseState = 0x12345678u;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

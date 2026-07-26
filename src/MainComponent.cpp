@@ -156,6 +156,7 @@ void MainComponent::prepareToPlay(int, double sampleRate)
 
     for (auto& voice : voices)
         voice.active = false;
+        prepareLimiter();
 }
 
 void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& bufferToFill)
@@ -198,7 +199,7 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
             currentSample += getNextVoiceSample(voice);
 
         const float outputGain = masterGain.load(std::memory_order_relaxed);
-        currentSample = juce::jlimit(-1.0f, 1.0f, currentSample * outputGain);
+        currentSample *= outputGain;
 
         for (int channel = 0; channel < buffer->getNumChannels(); ++channel)
         {
@@ -206,6 +207,15 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
                               bufferToFill.startSample + sample,
                               currentSample);
         }
+    }
+    if (buffer->getNumChannels() > 0 && bufferToFill.numSamples > 0)
+    {
+        juce::dsp::AudioBlock<float> block(*buffer);
+        auto subBlock = block.getSubBlock(static_cast<size_t>(bufferToFill.startSample),
+                                        static_cast<size_t>(bufferToFill.numSamples));
+
+        juce::dsp::ProcessContextReplacing<float> context(subBlock);
+        outputLimiter.process(context);
     }
 }
 
@@ -1202,7 +1212,18 @@ float MainComponent::getNextLoadedSample(DrumVoice& voice)
 
     return mixedSample * voice.gain;
 }
+void MainComponent::prepareLimiter()
+{
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = currentSampleRate;
+    spec.maximumBlockSize = 2048;
+    spec.numChannels = 2;
 
+    outputLimiter.prepare(spec);
+    outputLimiter.setThreshold(-1.0f);
+    outputLimiter.setRelease(80.0f);
+    outputLimiter.reset();
+}
 float MainComponent::getNextNoiseSample()
 {
     noiseState = (noiseState * 1664525u) + 1013904223u;
@@ -1210,7 +1231,6 @@ float MainComponent::getNextNoiseSample()
     const auto value = static_cast<int>((noiseState >> 16u) & 0x7fffu);
     return (static_cast<float>(value) / 16384.0f) - 1.0f;
 }
-
 juce::String MainComponent::formatMidiMessage(const juce::MidiMessage& message) const
 {
     if (message.isNoteOn())
