@@ -131,6 +131,12 @@ void MainComponent::prepareToPlay(int, double sampleRate)
     pendingWriteIndex.store(0);
     pendingReadIndex.store(0);
 
+    pendingChokeWriteIndex.store(0);
+    pendingChokeReadIndex.store(0);
+
+    lastChokeNoteOffMs.fill(0.0);
+    chokeNoteOffStreak.fill(0);
+
     for (auto& voice : voices)
         voice.active = false;
 }
@@ -147,10 +153,15 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
     if (stopAllVoicesRequested.exchange(false))
         stopAllActiveVoices();
 
+    int chokeGroup = 0;
+
+    while (dequeueChokeEvent(chokeGroup))
+        stopVoicesInChokeGroup(chokeGroup);
+
     PendingNoteEvent event;
 
     while (dequeueNoteEvent(event))
-    triggerDrumVoice(event.note, static_cast<float>(event.velocityScaled) / 1000.0f);
+        triggerDrumVoice(event.note, static_cast<float>(event.velocityScaled) / 1000.0f);
 
     for (int sample = 0; sample < bufferToFill.numSamples; ++sample)
     {
@@ -187,7 +198,7 @@ void MainComponent::releaseResources()
 
 void MainComponent::handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& message)
 {
-    juce::String triggerName;
+    juce::String eventSuffix;
 
     if (message.isNoteOn())
     {
@@ -197,15 +208,28 @@ void MainComponent::handleIncomingMidiMessage(juce::MidiInput*, const juce::Midi
         {
             const float velocity = juce::jlimit(0.0f, 1.0f, message.getFloatVelocity());
 
+            if (mapping.chokeGroup != 0)
+                resetChokeTrackingForGroup(mapping.chokeGroup);
+
             enqueueNoteEvent(message.getNoteNumber(), velocity);
-            triggerName = mapping.name;
+            eventSuffix = "  <-- TRIGGER: " + juce::String(mapping.name);
+        }
+    }
+    else if (message.isNoteOff())
+    {
+        const int chokeGroup = getCymbalChokeGroupForNote(message.getNoteNumber());
+
+        if (chokeGroup != 0 && registerRepeatedNoteOffForChoke(chokeGroup))
+        {
+            enqueueChokeEvent(chokeGroup);
+            eventSuffix = "  <-- CHOKE: " + juce::String(getChokeGroupName(chokeGroup));
         }
     }
 
     auto formattedMessage = formatMidiMessage(message);
 
-    if (triggerName.isNotEmpty())
-        formattedMessage += "  <-- TRIGGER: " + triggerName;
+    if (eventSuffix.isNotEmpty())
+        formattedMessage += eventSuffix;
 
     juce::Component::SafePointer<MainComponent> safeThis(this);
 
@@ -444,6 +468,9 @@ void MainComponent::stopAllActiveVoices()
 
     const int writeIndex = pendingWriteIndex.load(std::memory_order_acquire);
     pendingReadIndex.store(writeIndex, std::memory_order_release);
+
+    const int chokeWriteIndex = pendingChokeWriteIndex.load(std::memory_order_acquire);
+    pendingChokeReadIndex.store(chokeWriteIndex, std::memory_order_release);
 }
 void MainComponent::loadAvailableSamples()
 {
@@ -661,7 +688,71 @@ float MainComponent::getGainForVoiceType(VoiceType type, float velocity) const
 
     return safeVelocity;
 }
+int MainComponent::getCymbalChokeGroupForNote(int note) const
+{
+    switch (note)
+    {
+        case 49:
+        case 55:
+            return 2; // Crash 1
 
+        case 57:
+            return 3; // Crash 2
+
+        case 51:
+        case 59:
+            return 4; // Ride
+
+        default:
+            return 0;
+    }
+}
+
+const char* MainComponent::getChokeGroupName(int chokeGroup) const
+{
+    switch (chokeGroup)
+    {
+        case 2:
+            return "Crash 1";
+
+        case 3:
+            return "Crash 2";
+
+        case 4:
+            return "Ride";
+
+        default:
+            return "Unknown";
+    }
+}
+
+void MainComponent::resetChokeTrackingForGroup(int chokeGroup)
+{
+    if (chokeGroup <= 0 || chokeGroup >= maxChokeGroupCount)
+        return;
+
+    lastChokeNoteOffMs[static_cast<size_t>(chokeGroup)] = 0.0;
+    chokeNoteOffStreak[static_cast<size_t>(chokeGroup)] = 0;
+}
+
+bool MainComponent::registerRepeatedNoteOffForChoke(int chokeGroup)
+{
+    if (chokeGroup <= 0 || chokeGroup >= maxChokeGroupCount)
+        return false;
+
+    const auto groupIndex = static_cast<size_t>(chokeGroup);
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    const double previousMs = lastChokeNoteOffMs[groupIndex];
+
+    if (previousMs > 0.0 && (nowMs - previousMs) <= chokeRepeatWindowMs)
+        ++chokeNoteOffStreak[groupIndex];
+    else
+        chokeNoteOffStreak[groupIndex] = 1;
+
+    lastChokeNoteOffMs[groupIndex] = nowMs;
+
+    return chokeNoteOffStreak[groupIndex] >= 2;
+}
 void MainComponent::enqueueNoteEvent(int note, float velocity)
 {
     const int writeIndex = pendingWriteIndex.load(std::memory_order_relaxed);
@@ -691,7 +782,33 @@ bool MainComponent::dequeueNoteEvent(PendingNoteEvent& event)
 
     return true;
 }
+void MainComponent::enqueueChokeEvent(int chokeGroup)
+{
+    const int writeIndex = pendingChokeWriteIndex.load(std::memory_order_relaxed);
+    const int nextWriteIndex = (writeIndex + 1) % pendingEventQueueSize;
 
+    if (nextWriteIndex == pendingChokeReadIndex.load(std::memory_order_acquire))
+        return;
+
+    pendingChokeEvents[writeIndex] = chokeGroup;
+
+    pendingChokeWriteIndex.store(nextWriteIndex, std::memory_order_release);
+}
+
+bool MainComponent::dequeueChokeEvent(int& chokeGroup)
+{
+    const int readIndex = pendingChokeReadIndex.load(std::memory_order_relaxed);
+
+    if (readIndex == pendingChokeWriteIndex.load(std::memory_order_acquire))
+        return false;
+
+    chokeGroup = pendingChokeEvents[readIndex];
+
+    const int nextReadIndex = (readIndex + 1) % pendingEventQueueSize;
+    pendingChokeReadIndex.store(nextReadIndex, std::memory_order_release);
+
+    return true;
+}
 void MainComponent::triggerDrumVoice(int note, float velocity)
 {
     DrumMapping mapping;

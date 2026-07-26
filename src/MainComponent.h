@@ -86,6 +86,8 @@ private:
 
     static constexpr int maxVoiceCount = 48;
     static constexpr int pendingEventQueueSize = 128;
+    static constexpr int maxChokeGroupCount = 8;
+    static constexpr double chokeRepeatWindowMs = 220.0;
 
     void updatePhaseDelta();
 
@@ -109,8 +111,16 @@ private:
     bool getMappingForNote(int note, DrumMapping& mapping) const;
     float getGainForVoiceType(VoiceType type, float velocity) const;
 
+    int getCymbalChokeGroupForNote(int note) const;
+    const char* getChokeGroupName(int chokeGroup) const;
+    void resetChokeTrackingForGroup(int chokeGroup);
+    bool registerRepeatedNoteOffForChoke(int chokeGroup);
+
     void enqueueNoteEvent(int note, float velocity);
     bool dequeueNoteEvent(PendingNoteEvent& event);
+
+    void enqueueChokeEvent(int chokeGroup);
+    bool dequeueChokeEvent(int& chokeGroup);
 
     void triggerDrumVoice(int note, float velocity);
     DrumVoice* findVoiceToUse();
@@ -157,6 +167,13 @@ private:
     std::array<PendingNoteEvent, pendingEventQueueSize> pendingNoteEvents {};
     std::atomic<int> pendingWriteIndex { 0 };
     std::atomic<int> pendingReadIndex { 0 };
+
+    std::array<int, pendingEventQueueSize> pendingChokeEvents {};
+    std::atomic<int> pendingChokeWriteIndex { 0 };
+    std::atomic<int> pendingChokeReadIndex { 0 };
+
+    std::array<double, maxChokeGroupCount> lastChokeNoteOffMs {};
+    std::array<int, maxChokeGroupCount> chokeNoteOffStreak {};
 
     std::array<DrumVoice, maxVoiceCount> voices {};
 
