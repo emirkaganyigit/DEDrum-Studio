@@ -63,6 +63,11 @@ private:
         double phase = 0.0;
         double startFrequency = 100.0;
         double endFrequency = 50.0;
+
+        bool useSample = false;
+        const juce::AudioBuffer<float>* sampleBuffer = nullptr;
+        double sampleReadPosition = 0.0;
+        double samplePositionIncrement = 1.0;
     };
 
     struct PendingNoteEvent
@@ -80,6 +85,8 @@ private:
     void openSelectedMidiInput();
     void closeMidiInput();
 
+    void loadKickSample();
+
     bool getMappingForNote(int note, DrumMapping& mapping) const;
 
     void enqueueNoteEvent(int note, float velocity);
@@ -90,6 +97,7 @@ private:
     void stopVoicesInChokeGroup(int chokeGroup);
 
     float getNextVoiceSample(DrumVoice& voice);
+    float getNextLoadedSample(DrumVoice& voice);
     float getNextNoiseSample();
 
     juce::String formatMidiMessage(const juce::MidiMessage& message) const;
@@ -107,6 +115,11 @@ private:
 
     juce::Array<juce::MidiDeviceInfo> availableMidiInputs;
     std::unique_ptr<juce::MidiInput> activeMidiInput;
+
+    juce::AudioFormatManager audioFormatManager;
+    juce::AudioBuffer<float> kickSampleBuffer;
+    double kickSampleRate = 0.0;
+    bool kickSampleLoaded = false;
 
     std::atomic<bool> testToneEnabled { false };
 

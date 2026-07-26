@@ -4,12 +4,14 @@
 
 MainComponent::MainComponent()
 {
+    audioFormatManager.registerBasicFormats();
+
     titleLabel.setText("DEDrum Studio", juce::dontSendNotification);
     titleLabel.setJustificationType(juce::Justification::centred);
     titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     titleLabel.setFont(juce::FontOptions(28.0f, juce::Font::bold));
 
-    statusLabel.setText("Milestone 5: Generic MIDI drum voice engine.",
+    statusLabel.setText("Milestone 6: Kick WAV sample playback.",
                         juce::dontSendNotification);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -46,7 +48,7 @@ MainComponent::MainComponent()
     midiMonitor.setColour(juce::TextEditor::textColourId, juce::Colours::lightgreen);
     midiMonitor.setText("MIDI monitor ready.\n"
                         "Select your DED-200 Max MIDI input.\n"
-                        "Mapped drum notes will trigger temporary synthetic sounds.\n");
+                        "Kick note 36 will use assets/samples/kick.wav if available.\n");
 
     addAndMakeVisible(titleLabel);
     addAndMakeVisible(statusLabel);
@@ -59,6 +61,7 @@ MainComponent::MainComponent()
 
     setSize(900, 600);
 
+    loadKickSample();
     refreshMidiInputList();
 
     setAudioChannels(0, 2);
@@ -259,6 +262,74 @@ void MainComponent::closeMidiInput()
     }
 }
 
+void MainComponent::loadKickSample()
+{
+    kickSampleLoaded = false;
+    kickSampleBuffer.setSize(0, 0);
+    kickSampleRate = 0.0;
+
+    juce::File sampleFile = juce::File::getCurrentWorkingDirectory()
+                                .getChildFile("assets")
+                                .getChildFile("samples")
+                                .getChildFile("kick.wav");
+
+    if (! sampleFile.existsAsFile())
+    {
+        auto searchDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                             .getParentDirectory();
+
+        for (int i = 0; i < 8; ++i)
+        {
+            auto candidate = searchDir.getChildFile("assets")
+                                      .getChildFile("samples")
+                                      .getChildFile("kick.wav");
+
+            if (candidate.existsAsFile())
+            {
+                sampleFile = candidate;
+                break;
+            }
+
+            searchDir = searchDir.getParentDirectory();
+        }
+    }
+
+    if (! sampleFile.existsAsFile())
+    {
+        appendMidiLogMessage("kick.wav not found. Kick will use synthetic fallback.");
+        return;
+    }
+
+    std::unique_ptr<juce::AudioFormatReader> reader(audioFormatManager.createReaderFor(sampleFile));
+
+    if (reader == nullptr)
+    {
+        appendMidiLogMessage("Failed to read kick.wav. Kick will use synthetic fallback.");
+        return;
+    }
+
+    const auto lengthInSamples = static_cast<int>(reader->lengthInSamples);
+
+    if (lengthInSamples <= 0)
+    {
+        appendMidiLogMessage("kick.wav is empty. Kick will use synthetic fallback.");
+        return;
+    }
+
+    kickSampleBuffer.setSize(static_cast<int>(reader->numChannels), lengthInSamples);
+    reader->read(&kickSampleBuffer,
+                 0,
+                 lengthInSamples,
+                 0,
+                 true,
+                 true);
+
+    kickSampleRate = reader->sampleRate;
+    kickSampleLoaded = true;
+
+    appendMidiLogMessage("Loaded kick sample: " + sampleFile.getFullPathName());
+}
+
 bool MainComponent::getMappingForNote(int note, DrumMapping& mapping) const
 {
     switch (note)
@@ -382,6 +453,30 @@ void MainComponent::triggerDrumVoice(int note, float velocity)
     voice->startFrequency = mapping.startFrequency;
     voice->endFrequency = mapping.endFrequency;
 
+    voice->useSample = false;
+    voice->sampleBuffer = nullptr;
+    voice->sampleReadPosition = 0.0;
+    voice->samplePositionIncrement = 1.0;
+
+    if (note == 36 && kickSampleLoaded)
+    {
+        voice->useSample = true;
+        voice->sampleBuffer = &kickSampleBuffer;
+        voice->sampleReadPosition = 0.0;
+        voice->samplePositionIncrement = kickSampleRate > 0.0
+                                        ? kickSampleRate / currentSampleRate
+                                        : 1.0;
+
+        voice->durationSamples = juce::jmax(
+            1,
+            static_cast<int>(static_cast<double>(kickSampleBuffer.getNumSamples())
+                             / voice->samplePositionIncrement)
+        );
+
+        voice->gain = juce::jmap(safeVelocity, 0.20f, 1.00f);
+        return;
+    }
+
     switch (mapping.type)
     {
         case VoiceType::Kick:
@@ -446,6 +541,9 @@ float MainComponent::getNextVoiceSample(DrumVoice& voice)
 {
     if (! voice.active)
         return 0.0f;
+
+    if (voice.useSample)
+        return getNextLoadedSample(voice);
 
     const auto progress = static_cast<double>(voice.samplePosition)
                         / static_cast<double>(voice.durationSamples);
@@ -563,6 +661,47 @@ float MainComponent::getNextVoiceSample(DrumVoice& voice)
         voice.active = false;
 
     return output;
+}
+
+float MainComponent::getNextLoadedSample(DrumVoice& voice)
+{
+    if (voice.sampleBuffer == nullptr || voice.sampleBuffer->getNumSamples() <= 0)
+    {
+        voice.active = false;
+        return 0.0f;
+    }
+
+    const auto& buffer = *voice.sampleBuffer;
+    const int totalSamples = buffer.getNumSamples();
+
+    if (voice.sampleReadPosition >= static_cast<double>(totalSamples - 1))
+    {
+        voice.active = false;
+        return 0.0f;
+    }
+
+    const int index = static_cast<int>(voice.sampleReadPosition);
+    const float fraction = static_cast<float>(voice.sampleReadPosition - static_cast<double>(index));
+
+    float mixedSample = 0.0f;
+
+    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+    {
+        const float sampleA = buffer.getSample(channel, index);
+        const float sampleB = buffer.getSample(channel, juce::jmin(index + 1, totalSamples - 1));
+
+        mixedSample += sampleA + ((sampleB - sampleA) * fraction);
+    }
+
+    mixedSample /= static_cast<float>(juce::jmax(1, buffer.getNumChannels()));
+
+    voice.sampleReadPosition += voice.samplePositionIncrement;
+    ++voice.samplePosition;
+
+    if (voice.sampleReadPosition >= static_cast<double>(totalSamples - 1))
+        voice.active = false;
+
+    return mixedSample * voice.gain;
 }
 
 float MainComponent::getNextNoiseSample()
