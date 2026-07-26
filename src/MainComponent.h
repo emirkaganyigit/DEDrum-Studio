@@ -93,6 +93,11 @@ private:
     void openSelectedMidiInput();
     void closeMidiInput();
 
+    void initialiseDefaultSampleDirectory();
+    void chooseSampleFolder();
+    void reloadSamples();
+    void updateSampleFolderLabel();
+
     void loadAvailableSamples();
     bool loadSampleForMapping(const DrumMapping& mapping);
     juce::File findSampleFile(const juce::String& filename) const;
@@ -119,6 +124,10 @@ private:
 
     juce::TextButton testToneButton;
 
+    juce::Label sampleFolderLabel;
+    juce::TextButton chooseSampleFolderButton;
+    juce::TextButton reloadSamplesButton;
+
     juce::Label midiInputLabel;
     juce::ComboBox midiInputBox;
     juce::TextButton refreshMidiButton;
@@ -126,6 +135,9 @@ private:
 
     juce::Array<juce::MidiDeviceInfo> availableMidiInputs;
     std::unique_ptr<juce::MidiInput> activeMidiInput;
+
+    std::unique_ptr<juce::FileChooser> sampleFolderChooser;
+    juce::File sampleDirectory;
 
     juce::AudioFormatManager audioFormatManager;
     std::array<SampleSlot, 128> sampleSlots {};

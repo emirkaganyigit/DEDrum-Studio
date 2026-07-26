@@ -11,7 +11,7 @@ MainComponent::MainComponent()
     titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
     titleLabel.setFont(juce::FontOptions(28.0f, juce::Font::bold));
 
-    statusLabel.setText("Milestone 7: Multi-sample drum playback.",
+    statusLabel.setText("Milestone 8: Selectable sample folder.",
                         juce::dontSendNotification);
     statusLabel.setJustificationType(juce::Justification::centred);
     statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -24,6 +24,21 @@ MainComponent::MainComponent()
         testToneEnabled.store(newState);
 
         testToneButton.setButtonText(newState ? "Test Tone: ON" : "Test Tone: OFF");
+    };
+
+    sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
+    sampleFolderLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+
+    chooseSampleFolderButton.setButtonText("Choose Sample Folder");
+    chooseSampleFolderButton.onClick = [this]
+    {
+        chooseSampleFolder();
+    };
+
+    reloadSamplesButton.setButtonText("Reload Samples");
+    reloadSamplesButton.onClick = [this]
+    {
+        reloadSamples();
     };
 
     midiInputLabel.setText("MIDI Input:", juce::dontSendNotification);
@@ -48,20 +63,25 @@ MainComponent::MainComponent()
     midiMonitor.setColour(juce::TextEditor::textColourId, juce::Colours::lightgreen);
     midiMonitor.setText("MIDI monitor ready.\n"
                         "Select your DED-200 Max MIDI input.\n"
-                        "Mapped drum notes will use WAV files from assets/samples when available.\n"
+                        "Choose a sample folder or use assets/samples.\n"
                         "Missing samples will use synthetic fallback.\n");
 
     addAndMakeVisible(titleLabel);
     addAndMakeVisible(statusLabel);
     addAndMakeVisible(testToneButton);
 
+    addAndMakeVisible(sampleFolderLabel);
+    addAndMakeVisible(chooseSampleFolderButton);
+    addAndMakeVisible(reloadSamplesButton);
+
     addAndMakeVisible(midiInputLabel);
     addAndMakeVisible(midiInputBox);
     addAndMakeVisible(refreshMidiButton);
     addAndMakeVisible(midiMonitor);
 
-    setSize(900, 600);
+    setSize(950, 650);
 
+    initialiseDefaultSampleDirectory();
     loadAvailableSamples();
     refreshMidiInputList();
 
@@ -182,13 +202,21 @@ void MainComponent::resized()
 {
     auto area = getLocalBounds().reduced(40);
 
-    titleLabel.setBounds(area.removeFromTop(60));
-    statusLabel.setBounds(area.removeFromTop(32));
+    titleLabel.setBounds(area.removeFromTop(56));
+    statusLabel.setBounds(area.removeFromTop(30));
+
+    area.removeFromTop(14);
+    testToneButton.setBounds(area.removeFromTop(36).withSizeKeepingCentre(220, 36));
+
+    area.removeFromTop(16);
+    sampleFolderLabel.setBounds(area.removeFromTop(28));
+
+    auto sampleRow = area.removeFromTop(36);
+    chooseSampleFolderButton.setBounds(sampleRow.removeFromLeft(220));
+    sampleRow.removeFromLeft(12);
+    reloadSamplesButton.setBounds(sampleRow.removeFromLeft(160));
 
     area.removeFromTop(20);
-    testToneButton.setBounds(area.removeFromTop(38).withSizeKeepingCentre(220, 38));
-
-    area.removeFromTop(24);
 
     auto midiRow = area.removeFromTop(36);
     midiInputLabel.setBounds(midiRow.removeFromLeft(90));
@@ -263,14 +291,91 @@ void MainComponent::closeMidiInput()
     }
 }
 
+void MainComponent::initialiseDefaultSampleDirectory()
+{
+    sampleDirectory = juce::File::getCurrentWorkingDirectory()
+                          .getChildFile("assets")
+                          .getChildFile("samples");
+
+    if (! sampleDirectory.isDirectory())
+    {
+        auto searchDir = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                             .getParentDirectory();
+
+        for (int i = 0; i < 8; ++i)
+        {
+            auto candidate = searchDir.getChildFile("assets")
+                                      .getChildFile("samples");
+
+            if (candidate.isDirectory())
+            {
+                sampleDirectory = candidate;
+                break;
+            }
+
+            searchDir = searchDir.getParentDirectory();
+        }
+    }
+
+    updateSampleFolderLabel();
+}
+
+void MainComponent::chooseSampleFolder()
+{
+    sampleFolderChooser = std::make_unique<juce::FileChooser>(
+        "Choose sample folder",
+        sampleDirectory,
+        "*"
+    );
+
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+
+    sampleFolderChooser->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [safeThis](const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            const auto result = chooser.getResult();
+
+            if (! result.isDirectory())
+                return;
+
+            safeThis->sampleDirectory = result;
+            safeThis->updateSampleFolderLabel();
+            safeThis->reloadSamples();
+        }
+    );
+}
+
+void MainComponent::reloadSamples()
+{
+    for (auto& voice : voices)
+        voice.active = false;
+
+    loadAvailableSamples();
+}
+
+void MainComponent::updateSampleFolderLabel()
+{
+    sampleFolderLabel.setText("Sample Folder: " + sampleDirectory.getFullPathName(),
+                              juce::dontSendNotification);
+}
+
 void MainComponent::loadAvailableSamples()
 {
+    for (auto& voice : voices)
+        voice.active = false;
+
     for (auto& slot : sampleSlots)
     {
         slot.loaded = false;
         slot.sampleRate = 0.0;
         slot.buffer.setSize(0, 0);
     }
+
+    appendMidiLogMessage("Scanning sample folder: " + sampleDirectory.getFullPathName());
 
     int loadedCount = 0;
     int mappedCount = 0;
@@ -348,10 +453,15 @@ bool MainComponent::loadSampleForMapping(const DrumMapping& mapping)
 
 juce::File MainComponent::findSampleFile(const juce::String& filename) const
 {
-    auto sampleFile = juce::File::getCurrentWorkingDirectory()
-                          .getChildFile("assets")
-                          .getChildFile("samples")
-                          .getChildFile(filename);
+    auto sampleFile = sampleDirectory.getChildFile(filename);
+
+    if (sampleFile.existsAsFile())
+        return sampleFile;
+
+    sampleFile = juce::File::getCurrentWorkingDirectory()
+                     .getChildFile("assets")
+                     .getChildFile("samples")
+                     .getChildFile(filename);
 
     if (sampleFile.existsAsFile())
         return sampleFile;
