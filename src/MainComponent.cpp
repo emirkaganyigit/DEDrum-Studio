@@ -4,6 +4,8 @@
 
 MainComponent::MainComponent()
 {
+    configureApplicationProperties();
+
     audioFormatManager.registerBasicFormats();
 
     titleLabel.setText("DEDrum Studio", juce::dontSendNotification);
@@ -41,6 +43,7 @@ MainComponent::MainComponent()
     masterVolumeSlider.onValueChange = [this]
     {
         masterGain.store(static_cast<float>(masterVolumeSlider.getValue()));
+        saveSettings();
     };
 
     panicButton.setButtonText("Panic");
@@ -109,14 +112,17 @@ MainComponent::MainComponent()
     setSize(950, 650);
 
     initialiseDefaultSampleDirectory();
+    loadSavedSettings();
     loadAvailableSamples();
     refreshMidiInputList();
 
-    setAudioChannels(0, 2);
+    auto savedAudioState = getSavedAudioDeviceState();
+    setAudioChannels(0, 2, savedAudioState.get());
 }
 
 MainComponent::~MainComponent()
 {
+    saveSettings();
     closeMidiInput();
     shutdownAudio();
 }
@@ -357,7 +363,77 @@ void MainComponent::closeMidiInput()
         activeMidiInput.reset();
     }
 }
+void MainComponent::configureApplicationProperties()
+{
+    juce::PropertiesFile::Options options;
 
+    options.applicationName = "DEDrumStudio";
+    options.filenameSuffix = "settings";
+    options.folderName = "DEDrum Studio";
+    options.osxLibrarySubFolder = "Application Support";
+
+    appProperties.setStorageParameters(options);
+}
+
+void MainComponent::loadSavedSettings()
+{
+    auto* settings = appProperties.getUserSettings();
+
+    if (settings == nullptr)
+        return;
+
+    const auto savedSampleFolder = settings->getValue("sampleFolder");
+
+    if (savedSampleFolder.isNotEmpty())
+    {
+        const juce::File savedDirectory(savedSampleFolder);
+
+        if (savedDirectory.isDirectory())
+        {
+            sampleDirectory = savedDirectory;
+            updateSampleFolderLabel();
+        }
+    }
+
+    const auto savedMasterGain = static_cast<float>(
+        settings->getDoubleValue("masterGain", static_cast<double>(masterGain.load()))
+    );
+
+    const auto safeMasterGain = juce::jlimit(0.0f, 1.25f, savedMasterGain);
+
+    masterGain.store(safeMasterGain);
+    masterVolumeSlider.setValue(safeMasterGain, juce::dontSendNotification);
+
+    appendMidiLogMessage("Loaded saved settings.");
+}
+
+void MainComponent::saveSettings()
+{
+    auto* settings = appProperties.getUserSettings();
+
+    if (settings == nullptr)
+        return;
+
+    settings->setValue("sampleFolder", sampleDirectory.getFullPathName());
+    settings->setValue("masterGain", static_cast<double>(masterGain.load()));
+
+    auto audioDeviceState = deviceManager.createStateXml();
+
+    if (audioDeviceState != nullptr)
+        settings->setValue("audioDeviceState", audioDeviceState.get());
+
+    appProperties.saveIfNeeded();
+}
+
+std::unique_ptr<juce::XmlElement> MainComponent::getSavedAudioDeviceState()
+{
+    auto* settings = appProperties.getUserSettings();
+
+    if (settings == nullptr)
+        return nullptr;
+
+    return std::unique_ptr<juce::XmlElement>(settings->getXmlValue("audioDeviceState"));
+}
 void MainComponent::initialiseDefaultSampleDirectory()
 {
     sampleDirectory = juce::File::getCurrentWorkingDirectory()
@@ -412,6 +488,7 @@ void MainComponent::chooseSampleFolder()
             safeThis->sampleDirectory = result;
             safeThis->updateSampleFolderLabel();
             safeThis->reloadSamples();
+            safeThis->saveSettings();
         }
     );
 }

@@ -95,12 +95,18 @@ private:
     void openSelectedMidiInput();
     void closeMidiInput();
 
+    void configureApplicationProperties();
+    void loadSavedSettings();
+    void saveSettings();
+    std::unique_ptr<juce::XmlElement> getSavedAudioDeviceState();
+
     void initialiseDefaultSampleDirectory();
     void chooseSampleFolder();
     void reloadSamples();
     void updateSampleFolderLabel();
 
     void showAudioSettings();
+
     void requestStopAllVoices();
     void stopAllActiveVoices();
 
@@ -156,6 +162,8 @@ private:
 
     std::unique_ptr<juce::FileChooser> sampleFolderChooser;
     juce::File sampleDirectory;
+
+    juce::ApplicationProperties appProperties;
 
     juce::AudioFormatManager audioFormatManager;
     std::array<SampleSlot, 128> sampleSlots {};
