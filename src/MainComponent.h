@@ -85,6 +85,7 @@ private:
         double sampleRate = 0.0;
         bool loaded = false;
     };
+    class TrackControlPanel;
 
     static constexpr int maxVoiceCount = 48;
     static constexpr int pendingEventQueueSize = 128;
@@ -112,6 +113,16 @@ private:
     void toggleBackingTrackPlayback();
     void updateBackingTrackLabel();
     float getNextBackingTrackSample();
+
+    void showTrackControls();
+
+    double getBackingTrackLengthSeconds();
+    double getBackingTrackPositionSeconds();
+    void setBackingTrackPositionSeconds(double seconds);
+    void skipBackingTrackSeconds(double secondsDelta);
+
+    void setTrackStartDelaySeconds(double seconds);
+    double getTrackStartDelaySeconds() const;
 
     void toggleRecording();
     void startRecording();
@@ -193,6 +204,7 @@ private:
     juce::Label backingTrackLabel;
     juce::TextButton chooseBackingTrackButton;
     juce::TextButton playBackingTrackButton;
+    juce::TextButton trackControlsButton;
 
     juce::Label backingTrackVolumeLabel;
     juce::Slider backingTrackVolumeSlider;
@@ -228,6 +240,9 @@ private:
     std::atomic<bool> backingTrackLoaded { false };
     std::atomic<bool> backingTrackPlaying { false };
     std::atomic<float> backingTrackGain { 0.70f };
+
+    std::atomic<double> trackStartDelaySeconds { 0.0 };
+    std::atomic<int> backingTrackDelaySamplesRemaining { 0 };
 
     juce::TimeSliceThread recordingThread { "DEDrum Recorder Thread" };
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> threadedRecordingWriter;

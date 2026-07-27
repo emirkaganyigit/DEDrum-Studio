@@ -115,7 +115,7 @@ MainComponent::MainComponent()
     {
         reloadSamples();
     };
-        backingTrackLabel.setText("Track: none loaded", juce::dontSendNotification);
+    backingTrackLabel.setText("Track: none loaded", juce::dontSendNotification);
     backingTrackLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
     chooseBackingTrackButton.setButtonText("Load Track");
@@ -128,6 +128,11 @@ MainComponent::MainComponent()
     playBackingTrackButton.onClick = [this]
     {
         toggleBackingTrackPlayback();
+    };
+    trackControlsButton.setButtonText("Track Controls");
+    trackControlsButton.onClick = [this]
+    {
+        showTrackControls();
     };
 
     backingTrackVolumeLabel.setText("Track Volume:", juce::dontSendNotification);
@@ -211,7 +216,9 @@ MainComponent::MainComponent()
     addAndMakeVisible(backingTrackLabel);
     addAndMakeVisible(chooseBackingTrackButton);
     addAndMakeVisible(playBackingTrackButton);
+    addAndMakeVisible(trackControlsButton);
     addAndMakeVisible(backingTrackVolumeLabel);
+    
     addAndMakeVisible(backingTrackVolumeSlider);
 
     addAndMakeVisible(recordButton);
@@ -474,10 +481,12 @@ void MainComponent::resized()
     auto backingRow = area.removeFromTop(36);
     chooseBackingTrackButton.setBounds(backingRow.removeFromLeft(130));
     backingRow.removeFromLeft(12);
-    playBackingTrackButton.setBounds(backingRow.removeFromLeft(130));
+    playBackingTrackButton.setBounds(backingRow.removeFromLeft(120));
+    backingRow.removeFromLeft(12);
+    trackControlsButton.setBounds(backingRow.removeFromLeft(150));
     backingRow.removeFromLeft(20);
     backingTrackVolumeLabel.setBounds(backingRow.removeFromLeft(120));
-    backingTrackVolumeSlider.setBounds(backingRow.removeFromLeft(260));
+    backingTrackVolumeSlider.setBounds(backingRow.removeFromLeft(240));
 
     area.removeFromTop(10);
 
@@ -658,6 +667,12 @@ void MainComponent::loadSavedSettings()
         if (savedBackingTrack.existsAsFile())
             loadBackingTrackFile(savedBackingTrack);
     }
+    const auto savedTrackStartDelay = settings->getDoubleValue(
+        "trackStartDelaySeconds",
+        trackStartDelaySeconds.load()
+    );
+
+    trackStartDelaySeconds.store(juce::jlimit(0.0, 10.0, savedTrackStartDelay));
 
 }
 
@@ -688,6 +703,7 @@ void MainComponent::saveSettings()
         settings->setValue("audioDeviceState", audioDeviceState.get());
 
     appProperties.saveIfNeeded();
+    settings->setValue("trackStartDelaySeconds", trackStartDelaySeconds.load());
 }
 
 std::unique_ptr<juce::XmlElement> MainComponent::getSavedAudioDeviceState()
@@ -868,12 +884,10 @@ void MainComponent::toggleBackingTrackPlayback()
     if (backingTrackPlaying.load())
     {
         backingTrackPlaying.store(false);
-
-        const juce::ScopedLock lock(backingTrackLock);
-        backingTrackReadPosition = 0.0;
+        backingTrackDelaySamplesRemaining.store(0);
 
         playBackingTrackButton.setButtonText("Play Track");
-        appendMidiLogMessage("Track stopped.");
+        appendMidiLogMessage("Track paused.");
         return;
     }
 
@@ -884,9 +898,18 @@ void MainComponent::toggleBackingTrackPlayback()
             backingTrackReadPosition = 0.0;
     }
 
+    const auto delaySeconds = juce::jlimit(0.0, 10.0, trackStartDelaySeconds.load());
+    const auto delaySamples = static_cast<int>(std::round(delaySeconds * currentSampleRate));
+
+    backingTrackDelaySamplesRemaining.store(juce::jmax(0, delaySamples));
+
     backingTrackPlaying.store(true);
     playBackingTrackButton.setButtonText("Stop Track");
-    appendMidiLogMessage("Track playing.");
+
+    if (delaySamples > 0)
+        appendMidiLogMessage("Track will start after " + juce::String(delaySeconds, 1) + " seconds.");
+    else
+        appendMidiLogMessage("Track playing.");
 }
 
 void MainComponent::updateBackingTrackLabel()
@@ -908,6 +931,11 @@ float MainComponent::getNextBackingTrackSample()
     if (! backingTrackLoaded.load(std::memory_order_relaxed)
         || ! backingTrackPlaying.load(std::memory_order_relaxed))
     {
+        return 0.0f;
+    }
+    if (backingTrackDelaySamplesRemaining.load(std::memory_order_relaxed) > 0)
+    {
+        backingTrackDelaySamplesRemaining.fetch_sub(1, std::memory_order_relaxed);
         return 0.0f;
     }
 
@@ -953,6 +981,56 @@ float MainComponent::getNextBackingTrackSample()
     backingTrackReadPosition += increment;
 
     return mixedSample * backingTrackGain.load(std::memory_order_relaxed);
+}
+double MainComponent::getBackingTrackLengthSeconds()
+{
+    const juce::ScopedLock lock(backingTrackLock);
+
+    if (! backingTrackLoaded.load() || backingTrackSampleRate <= 0.0)
+        return 0.0;
+
+    return static_cast<double>(backingTrackBuffer.getNumSamples()) / backingTrackSampleRate;
+}
+
+double MainComponent::getBackingTrackPositionSeconds()
+{
+    const juce::ScopedLock lock(backingTrackLock);
+
+    if (! backingTrackLoaded.load() || backingTrackSampleRate <= 0.0)
+        return 0.0;
+
+    return backingTrackReadPosition / backingTrackSampleRate;
+}
+
+void MainComponent::setBackingTrackPositionSeconds(double seconds)
+{
+    const juce::ScopedLock lock(backingTrackLock);
+
+    if (! backingTrackLoaded.load() || backingTrackSampleRate <= 0.0)
+        return;
+
+    const auto totalSamples = static_cast<double>(backingTrackBuffer.getNumSamples());
+    const auto requestedSample = seconds * backingTrackSampleRate;
+
+    backingTrackReadPosition = juce::jlimit(0.0,
+                                            juce::jmax(0.0, totalSamples - 1.0),
+                                            requestedSample);
+}
+
+void MainComponent::skipBackingTrackSeconds(double secondsDelta)
+{
+    setBackingTrackPositionSeconds(getBackingTrackPositionSeconds() + secondsDelta);
+}
+
+void MainComponent::setTrackStartDelaySeconds(double seconds)
+{
+    trackStartDelaySeconds.store(juce::jlimit(0.0, 10.0, seconds));
+    saveSettings();
+}
+
+double MainComponent::getTrackStartDelaySeconds() const
+{
+    return trackStartDelaySeconds.load();
 }
 void MainComponent::toggleRecording()
 {
@@ -1108,7 +1186,7 @@ void MainComponent::timerCallback()
     playBackingTrackButton.setButtonText(backingTrackPlaying.load()
                                              ? "Stop Track"
                                              : "Play Track");
-
+    
     recordButton.setButtonText(recordingEnabled.load()
                                    ? "Stop Recording"
                                    : "Record");
@@ -1873,4 +1951,251 @@ void MainComponent::appendMidiLogMessage(const juce::String& text)
 {
     midiMonitor.moveCaretToEnd();
     midiMonitor.insertTextAtCaret(text + "\n");
+}
+
+class MainComponent::TrackControlPanel final : public juce::Component,
+                                               private juce::Timer
+{
+public:
+    explicit TrackControlPanel(MainComponent& ownerToUse)
+        : owner(ownerToUse)
+    {
+        titleLabel.setText("Track Controls", juce::dontSendNotification);
+        titleLabel.setFont(juce::FontOptions(20.0f, juce::Font::bold));
+        titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+        trackLabel.setText("Track: none loaded", juce::dontSendNotification);
+        trackLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+
+        positionLabel.setText("Position:", juce::dontSendNotification);
+        positionLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+        positionSlider.setRange(0.0, 1.0, 0.01);
+        positionSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 90, 24);
+        positionSlider.onValueChange = [this]
+        {
+            if (! ignorePositionSliderChange)
+                owner.setBackingTrackPositionSeconds(positionSlider.getValue());
+        };
+
+        timeLabel.setText("00:00 / 00:00", juce::dontSendNotification);
+        timeLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+        timeLabel.setJustificationType(juce::Justification::centredRight);
+
+        restartButton.setButtonText("Restart");
+        restartButton.onClick = [this]
+        {
+            owner.setBackingTrackPositionSeconds(0.0);
+        };
+
+        back10Button.setButtonText("-10s");
+        back10Button.onClick = [this]
+        {
+            owner.skipBackingTrackSeconds(-10.0);
+        };
+
+        back5Button.setButtonText("-5s");
+        back5Button.onClick = [this]
+        {
+            owner.skipBackingTrackSeconds(-5.0);
+        };
+
+        playPauseButton.setButtonText("Play");
+        playPauseButton.onClick = [this]
+        {
+            owner.toggleBackingTrackPlayback();
+        };
+
+        forward5Button.setButtonText("+5s");
+        forward5Button.onClick = [this]
+        {
+            owner.skipBackingTrackSeconds(5.0);
+        };
+
+        forward10Button.setButtonText("+10s");
+        forward10Button.onClick = [this]
+        {
+            owner.skipBackingTrackSeconds(10.0);
+        };
+
+        delayLabel.setText("Start Delay:", juce::dontSendNotification);
+        delayLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+        delaySlider.setRange(0.0, 10.0, 0.1);
+        delaySlider.setValue(owner.getTrackStartDelaySeconds(), juce::dontSendNotification);
+        delaySlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 80, 24);
+        delaySlider.setNumDecimalPlacesToDisplay(1);
+        delaySlider.onValueChange = [this]
+        {
+            owner.setTrackStartDelaySeconds(delaySlider.getValue());
+        };
+
+        recordButton.setButtonText("Record");
+        recordButton.onClick = [this]
+        {
+            owner.toggleRecording();
+        };
+
+        statusLabel.setText("Ready", juce::dontSendNotification);
+        statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+
+        addAndMakeVisible(titleLabel);
+        addAndMakeVisible(trackLabel);
+        addAndMakeVisible(positionLabel);
+        addAndMakeVisible(positionSlider);
+        addAndMakeVisible(timeLabel);
+
+        addAndMakeVisible(restartButton);
+        addAndMakeVisible(back10Button);
+        addAndMakeVisible(back5Button);
+        addAndMakeVisible(playPauseButton);
+        addAndMakeVisible(forward5Button);
+        addAndMakeVisible(forward10Button);
+
+        addAndMakeVisible(delayLabel);
+        addAndMakeVisible(delaySlider);
+        addAndMakeVisible(recordButton);
+        addAndMakeVisible(statusLabel);
+
+        setSize(720, 260);
+        startTimerHz(10);
+        refreshState();
+    }
+
+    ~TrackControlPanel() override
+    {
+        stopTimer();
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(16);
+
+        titleLabel.setBounds(area.removeFromTop(28));
+
+        area.removeFromTop(6);
+        trackLabel.setBounds(area.removeFromTop(24));
+
+        area.removeFromTop(10);
+
+        auto positionRow = area.removeFromTop(36);
+        positionLabel.setBounds(positionRow.removeFromLeft(80));
+        positionSlider.setBounds(positionRow.removeFromLeft(480));
+        timeLabel.setBounds(positionRow);
+
+        area.removeFromTop(12);
+
+        auto transportRow = area.removeFromTop(36);
+        restartButton.setBounds(transportRow.removeFromLeft(90));
+        transportRow.removeFromLeft(8);
+        back10Button.setBounds(transportRow.removeFromLeft(70));
+        transportRow.removeFromLeft(8);
+        back5Button.setBounds(transportRow.removeFromLeft(70));
+        transportRow.removeFromLeft(8);
+        playPauseButton.setBounds(transportRow.removeFromLeft(100));
+        transportRow.removeFromLeft(8);
+        forward5Button.setBounds(transportRow.removeFromLeft(70));
+        transportRow.removeFromLeft(8);
+        forward10Button.setBounds(transportRow.removeFromLeft(70));
+
+        area.removeFromTop(12);
+
+        auto delayRow = area.removeFromTop(36);
+        delayLabel.setBounds(delayRow.removeFromLeft(100));
+        delaySlider.setBounds(delayRow.removeFromLeft(260));
+        delayRow.removeFromLeft(20);
+        recordButton.setBounds(delayRow.removeFromLeft(150));
+
+        area.removeFromTop(10);
+        statusLabel.setBounds(area.removeFromTop(28));
+    }
+
+private:
+    void timerCallback() override
+    {
+        refreshState();
+    }
+
+    void refreshState()
+    {
+        const auto lengthSeconds = owner.getBackingTrackLengthSeconds();
+        const auto positionSeconds = owner.getBackingTrackPositionSeconds();
+
+        ignorePositionSliderChange = true;
+        positionSlider.setRange(0.0, juce::jmax(1.0, lengthSeconds), 0.01);
+        positionSlider.setValue(positionSeconds, juce::dontSendNotification);
+        ignorePositionSliderChange = false;
+
+        timeLabel.setText(formatTime(positionSeconds) + " / " + formatTime(lengthSeconds),
+                          juce::dontSendNotification);
+
+        playPauseButton.setButtonText(owner.backingTrackPlaying.load() ? "Pause" : "Play");
+        recordButton.setButtonText(owner.recordingEnabled.load() ? "Stop Recording" : "Record");
+
+        delaySlider.setValue(owner.getTrackStartDelaySeconds(), juce::dontSendNotification);
+
+        if (owner.backingTrackFile.existsAsFile())
+            trackLabel.setText("Track: " + owner.backingTrackFile.getFileName(), juce::dontSendNotification);
+        else
+            trackLabel.setText("Track: none loaded", juce::dontSendNotification);
+
+        if (owner.recordingEnabled.load())
+            statusLabel.setText("Recording active: " + owner.currentRecordingFile.getFileName(),
+                                juce::dontSendNotification);
+        else if (owner.currentRecordingFile.existsAsFile())
+            statusLabel.setText("Last recording: " + owner.currentRecordingFile.getFileName(),
+                                juce::dontSendNotification);
+        else
+            statusLabel.setText("Ready", juce::dontSendNotification);
+    }
+
+    static juce::String formatTime(double seconds)
+    {
+        seconds = juce::jmax(0.0, seconds);
+
+        const auto totalSeconds = static_cast<int>(seconds + 0.5);
+        const auto minutes = totalSeconds / 60;
+        const auto remainingSeconds = totalSeconds % 60;
+
+        return juce::String::formatted("%02d:%02d", minutes, remainingSeconds);
+    }
+
+    MainComponent& owner;
+
+    juce::Label titleLabel;
+    juce::Label trackLabel;
+    juce::Label positionLabel;
+    juce::Slider positionSlider;
+    juce::Label timeLabel;
+
+    juce::TextButton restartButton;
+    juce::TextButton back10Button;
+    juce::TextButton back5Button;
+    juce::TextButton playPauseButton;
+    juce::TextButton forward5Button;
+    juce::TextButton forward10Button;
+
+    juce::Label delayLabel;
+    juce::Slider delaySlider;
+    juce::TextButton recordButton;
+    juce::Label statusLabel;
+
+    bool ignorePositionSliderChange = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TrackControlPanel)
+};
+
+void MainComponent::showTrackControls()
+{
+    auto* panel = new TrackControlPanel(*this);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(panel);
+    options.dialogTitle = "Track Controls";
+    options.dialogBackgroundColour = juce::Colour(0xff202020);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+
+    options.launchAsync();
 }
