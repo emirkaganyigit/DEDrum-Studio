@@ -56,6 +56,18 @@ MainComponent::MainComponent()
     {
         requestStopAllVoices();
     };
+    velocityCurveLabel.setText("Velocity Curve:", juce::dontSendNotification);
+    velocityCurveLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    velocityCurveSlider.setRange(0.40, 2.50, 0.01);
+    velocityCurveSlider.setValue(1.0, juce::dontSendNotification);
+    velocityCurveSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
+    velocityCurveSlider.setNumDecimalPlacesToDisplay(2);
+    velocityCurveSlider.onValueChange = [this]
+    {
+        velocityCurve.store(static_cast<float>(velocityCurveSlider.getValue()));
+        saveSettings();
+    };
 
     sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
     sampleFolderLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
@@ -106,6 +118,8 @@ MainComponent::MainComponent()
     addAndMakeVisible(masterVolumeLabel);
     addAndMakeVisible(masterVolumeSlider);
     addAndMakeVisible(panicButton);
+    addAndMakeVisible(velocityCurveLabel);
+    addAndMakeVisible(velocityCurveSlider);
     addAndMakeVisible(sampleFolderLabel);
     addAndMakeVisible(chooseSampleFolderButton);
     addAndMakeVisible(reloadSamplesButton);
@@ -233,12 +247,13 @@ void MainComponent::handleIncomingMidiMessage(juce::MidiInput*, const juce::Midi
 
         if (getMappingForNote(message.getNoteNumber(), mapping))
         {
-            const float velocity = juce::jlimit(0.0f, 1.0f, message.getFloatVelocity());
+            const float rawVelocity = juce::jlimit(0.0f, 1.0f, message.getFloatVelocity());
+            const float shapedVelocity = applyVelocityCurve(rawVelocity);
 
             if (mapping.chokeGroup != 0)
                 resetChokeTrackingForGroup(mapping.chokeGroup);
 
-            enqueueNoteEvent(message.getNoteNumber(), velocity);
+            enqueueNoteEvent(message.getNoteNumber(), shapedVelocity);
             eventSuffix = "  <-- TRIGGER: " + juce::String(mapping.name);
         }
     }
@@ -301,6 +316,12 @@ void MainComponent::resized()
     auto masterRow = area.removeFromTop(36);
     masterVolumeLabel.setBounds(masterRow.removeFromLeft(130));
     masterVolumeSlider.setBounds(masterRow.removeFromLeft(360));
+
+    area.removeFromTop(8);
+
+    auto velocityRow = area.removeFromTop(36);
+    velocityCurveLabel.setBounds(velocityRow.removeFromLeft(130));
+    velocityCurveSlider.setBounds(velocityRow.removeFromLeft(360));
 
     area.removeFromTop(10);
     audioStatusLabel.setBounds(area.removeFromTop(42));
@@ -429,6 +450,15 @@ void MainComponent::loadSavedSettings()
     masterVolumeSlider.setValue(safeMasterGain, juce::dontSendNotification);
 
     appendMidiLogMessage("Loaded saved settings.");
+
+    const auto savedVelocityCurve = static_cast<float>(
+        settings->getDoubleValue("velocityCurve", static_cast<double>(velocityCurve.load()))
+    );
+
+    const auto safeVelocityCurve = juce::jlimit(0.40f, 2.50f, savedVelocityCurve);
+
+    velocityCurve.store(safeVelocityCurve);
+    velocityCurveSlider.setValue(safeVelocityCurve, juce::dontSendNotification);
 }
 
 void MainComponent::saveSettings()
@@ -440,7 +470,7 @@ void MainComponent::saveSettings()
 
     settings->setValue("sampleFolder", sampleDirectory.getFullPathName());
     settings->setValue("masterGain", static_cast<double>(masterGain.load()));
-
+    settings->setValue("velocityCurve", static_cast<double>(velocityCurve.load()));
     auto audioDeviceState = deviceManager.createStateXml();
 
     if (audioDeviceState != nullptr)
@@ -605,6 +635,13 @@ void MainComponent::updateAudioStatusLabel()
 
     audioStatusLabel.setText(status, juce::dontSendNotification);
     audioStatusLabel.setTooltip(status);
+}
+float MainComponent::applyVelocityCurve(float velocity) const
+{
+    const float safeVelocity = juce::jlimit(0.0f, 1.0f, velocity);
+    const float curve = juce::jlimit(0.40f, 2.50f, velocityCurve.load(std::memory_order_relaxed));
+
+    return juce::jlimit(0.0f, 1.0f, std::pow(safeVelocity, curve));
 }
 void MainComponent::requestStopAllVoices()
 {

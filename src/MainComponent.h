@@ -109,6 +109,7 @@ private:
 
     void showAudioSettings();
     void updateAudioStatusLabel();
+    float applyVelocityCurve(float velocity) const;
 
     void requestStopAllVoices();
     void stopAllActiveVoices();
@@ -149,9 +150,12 @@ private:
     juce::TextButton testToneButton;
     juce::TextButton audioSettingsButton;
     juce::Label audioStatusLabel;
+
     juce::Label masterVolumeLabel;
     juce::Slider masterVolumeSlider;
     juce::TextButton panicButton;
+    juce::Label velocityCurveLabel;
+    juce::Slider velocityCurveSlider;
 
     juce::Label sampleFolderLabel;
     juce::TextButton chooseSampleFolderButton;
@@ -175,6 +179,7 @@ private:
 
     std::atomic<bool> testToneEnabled { false };
     std::atomic<float> masterGain { 0.85f };
+    std::atomic<float> velocityCurve { 1.0f };
     std::atomic<bool> stopAllVoicesRequested { false };
 
     std::array<PendingNoteEvent, pendingEventQueueSize> pendingNoteEvents {};
