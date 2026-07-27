@@ -87,6 +87,8 @@ private:
     };
     class TrackControlPanel;
     class EffectsPanel;
+    class WaveformView;
+    class LevelMeterComponent;
     static constexpr int maxVoiceCount = 48;
     static constexpr int pendingEventQueueSize = 128;
     static constexpr int maxChokeGroupCount = 8;
@@ -132,8 +134,20 @@ private:
     void toggleRecording();
     void startRecording();
     void stopRecording();
+
+    juce::File getRecordingsDirectory() const;
     juce::File createRecordingFile() const;
+    void openRecordingsFolder();
+    void openLastRecording();
+
+    double getRecordingElapsedSeconds() const;
     void updateRecordingStatusLabel();
+
+    void updateOutputLevelMeters(const juce::AudioBuffer<float>& buffer,
+                                int startSample,
+                                int numSamples);
+    float getOutputPeakLeft() const;
+    float getOutputPeakRight() const;
 
     void showAudioSettings();
     void updateAudioStatusLabel();
@@ -236,6 +250,8 @@ private:
     juce::ApplicationProperties appProperties;
 
     juce::AudioFormatManager audioFormatManager;
+    juce::AudioThumbnailCache thumbnailCache { 8 };
+
     std::array<SampleSlot, 128> sampleSlots {};
 
     juce::CriticalSection backingTrackLock;
@@ -254,6 +270,10 @@ private:
     std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> threadedRecordingWriter;
     std::atomic<juce::AudioFormatWriter::ThreadedWriter*> activeRecordingWriter { nullptr };
     std::atomic<bool> recordingEnabled { false };
+    std::atomic<double> recordingStartTimeMs { 0.0 };
+
+    std::atomic<float> outputPeakLeft { 0.0f };
+    std::atomic<float> outputPeakRight { 0.0f };
 
 
 

@@ -2,6 +2,20 @@
 
 #include <cmath>
 
+namespace
+{
+    juce::String formatTime(double seconds)
+    {
+        seconds = juce::jmax(0.0, seconds);
+
+        const auto totalSeconds = static_cast<int>(seconds + 0.5);
+        const auto minutes = totalSeconds / 60;
+        const auto remainingSeconds = totalSeconds % 60;
+
+        return juce::String::formatted("%02d:%02d", minutes, remainingSeconds);
+    }
+}
+
 MainComponent::MainComponent()
 {
     configureApplicationProperties();
@@ -348,7 +362,7 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
         ambienceReverb.process(context);
         outputLimiter.process(context);
     }
-
+    updateOutputLevelMeters(*buffer, bufferToFill.startSample, bufferToFill.numSamples);
     if (auto* writer = activeRecordingWriter.load(std::memory_order_acquire))
 {
     if (buffer->getNumChannels() > 0 && bufferToFill.numSamples > 0)
@@ -1135,6 +1149,8 @@ void MainComponent::startRecording()
     );
 
     currentRecordingFile = outputFile;
+    recordingStartTimeMs.store(juce::Time::getMillisecondCounterHiRes());
+
     activeRecordingWriter.store(threadedRecordingWriter.get(), std::memory_order_release);
     recordingEnabled.store(true);
 
@@ -1160,13 +1176,20 @@ void MainComponent::stopRecording()
         appendMidiLogMessage("Recording stopped.");
 }
 
-juce::File MainComponent::createRecordingFile() const
+juce::File MainComponent::getRecordingsDirectory() const
 {
     auto recordingsDirectory = juce::File::getCurrentWorkingDirectory()
                                    .getChildFile("recordings");
 
     if (! recordingsDirectory.isDirectory())
         recordingsDirectory.createDirectory();
+
+    return recordingsDirectory;
+}
+
+juce::File MainComponent::createRecordingFile() const
+{
+    auto recordingsDirectory = getRecordingsDirectory();
 
     if (! recordingsDirectory.isDirectory())
         return {};
@@ -1182,8 +1205,12 @@ void MainComponent::updateRecordingStatusLabel()
 {
     if (recordingEnabled.load())
     {
-        recordingStatusLabel.setText("Recording: active -> " + currentRecordingFile.getFileName(),
+        recordingStatusLabel.setText("Recording: active -> "
+                                     + formatTime(getRecordingElapsedSeconds())
+                                     + " -> "
+                                     + currentRecordingFile.getFileName(),
                                      juce::dontSendNotification);
+
         recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::red);
         return;
     }
@@ -1192,6 +1219,7 @@ void MainComponent::updateRecordingStatusLabel()
     {
         recordingStatusLabel.setText("Recording: saved -> " + currentRecordingFile.getFileName(),
                                      juce::dontSendNotification);
+
         recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgreen);
         return;
     }
@@ -1199,6 +1227,76 @@ void MainComponent::updateRecordingStatusLabel()
     recordingStatusLabel.setText("Recording: stopped", juce::dontSendNotification);
     recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 }
+void MainComponent::updateOutputLevelMeters(const juce::AudioBuffer<float>& buffer,
+                                            int startSample,
+                                            int numSamples)
+{
+    if (buffer.getNumChannels() <= 0 || numSamples <= 0)
+        return;
+
+    const auto leftPeak = buffer.getMagnitude(0, startSample, numSamples);
+
+    const auto rightPeak = buffer.getNumChannels() > 1
+                         ? buffer.getMagnitude(1, startSample, numSamples)
+                         : leftPeak;
+
+    const auto previousLeft = outputPeakLeft.load(std::memory_order_relaxed);
+    const auto previousRight = outputPeakRight.load(std::memory_order_relaxed);
+
+    outputPeakLeft.store(juce::jmax(leftPeak, previousLeft * 0.88f),
+                         std::memory_order_relaxed);
+
+    outputPeakRight.store(juce::jmax(rightPeak, previousRight * 0.88f),
+                          std::memory_order_relaxed);
+}
+
+float MainComponent::getOutputPeakLeft() const
+{
+    return outputPeakLeft.load(std::memory_order_relaxed);
+}
+
+float MainComponent::getOutputPeakRight() const
+{
+    return outputPeakRight.load(std::memory_order_relaxed);
+}
+void MainComponent::openRecordingsFolder()
+{
+    auto recordingsDirectory = getRecordingsDirectory();
+
+    if (! recordingsDirectory.isDirectory())
+    {
+        appendMidiLogMessage("Recordings folder could not be opened.");
+        return;
+    }
+
+    recordingsDirectory.revealToUser();
+}
+
+void MainComponent::openLastRecording()
+{
+    if (! currentRecordingFile.existsAsFile())
+    {
+        appendMidiLogMessage("No recording file to open.");
+        return;
+    }
+
+    currentRecordingFile.revealToUser();
+}
+
+double MainComponent::getRecordingElapsedSeconds() const
+{
+    if (! recordingEnabled.load())
+        return 0.0;
+
+    const auto startedAt = recordingStartTimeMs.load();
+
+    if (startedAt <= 0.0)
+        return 0.0;
+
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    return juce::jmax(0.0, (now - startedAt) / 1000.0);
+}
+
 void MainComponent::showAudioSettings()
 
 {
@@ -2061,12 +2159,246 @@ void MainComponent::appendMidiLogMessage(const juce::String& text)
     midiMonitor.insertTextAtCaret(text + "\n");
 }
 
+class MainComponent::WaveformView final : public juce::Component,
+                                          private juce::ChangeListener,
+                                          private juce::Timer
+{
+public:
+    explicit WaveformView(MainComponent& ownerToUse)
+        : owner(ownerToUse),
+          thumbnail(512, owner.audioFormatManager, owner.thumbnailCache)
+    {
+        thumbnail.addChangeListener(this);
+        startTimerHz(20);
+    }
+
+    ~WaveformView() override
+    {
+        stopTimer();
+        thumbnail.removeChangeListener(this);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+
+        g.fillAll(juce::Colour(0xff141414));
+        g.setColour(juce::Colour(0xff343434));
+        g.drawRect(bounds, 1);
+
+        auto waveformArea = bounds.reduced(8);
+
+        refreshTrackSourceIfNeeded();
+
+        const auto lengthSeconds = owner.getBackingTrackLengthSeconds();
+
+        if (! currentTrackFile.existsAsFile() || lengthSeconds <= 0.0)
+        {
+            g.setColour(juce::Colours::grey);
+            g.drawFittedText("No track loaded",
+                             waveformArea,
+                             juce::Justification::centred,
+                             1);
+            return;
+        }
+
+        g.setColour(juce::Colour(0xff252525));
+
+        for (int i = 1; i < 10; ++i)
+        {
+            const auto x = waveformArea.getX()
+                         + static_cast<int>((waveformArea.getWidth() * i) / 10.0);
+
+            g.drawVerticalLine(x,
+                               static_cast<float>(waveformArea.getY()),
+                               static_cast<float>(waveformArea.getBottom()));
+        }
+
+        g.setColour(juce::Colour(0xff7aa7ff));
+
+        if (thumbnail.getTotalLength() > 0.0)
+        {
+            thumbnail.drawChannels(g,
+                                   waveformArea,
+                                   0.0,
+                                   lengthSeconds,
+                                   1.0f);
+        }
+        else
+        {
+            g.drawFittedText("Building waveform...",
+                             waveformArea,
+                             juce::Justification::centred,
+                             1);
+        }
+
+        const auto positionSeconds = owner.getBackingTrackPositionSeconds();
+        const auto ratio = lengthSeconds > 0.0
+                         ? juce::jlimit(0.0, 1.0, positionSeconds / lengthSeconds)
+                         : 0.0;
+
+        const auto playheadX = waveformArea.getX()
+                           + static_cast<int>(ratio * waveformArea.getWidth());
+
+        g.setColour(juce::Colours::white);
+        g.drawVerticalLine(playheadX,
+                           static_cast<float>(waveformArea.getY()),
+                           static_cast<float>(waveformArea.getBottom()));
+
+        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.drawText(formatTime(positionSeconds),
+                   waveformArea.withTrimmedLeft(6).removeFromTop(20),
+                   juce::Justification::centredLeft);
+    }
+
+    void mouseDown(const juce::MouseEvent& event) override
+    {
+        seekFromMousePosition(event.position.x);
+    }
+
+    void mouseDrag(const juce::MouseEvent& event) override
+    {
+        seekFromMousePosition(event.position.x);
+    }
+
+private:
+    void timerCallback() override
+    {
+        refreshTrackSourceIfNeeded();
+        repaint();
+    }
+
+    void changeListenerCallback(juce::ChangeBroadcaster*) override
+    {
+        repaint();
+    }
+
+    void refreshTrackSourceIfNeeded()
+    {
+        const auto file = owner.backingTrackFile;
+
+        if (file == currentTrackFile)
+            return;
+
+        currentTrackFile = file;
+
+        if (currentTrackFile.existsAsFile())
+            thumbnail.setSource(new juce::FileInputSource(currentTrackFile));
+        else
+            thumbnail.clear();
+    }
+
+    void seekFromMousePosition(float xPosition)
+    {
+        const auto lengthSeconds = owner.getBackingTrackLengthSeconds();
+
+        if (lengthSeconds <= 0.0)
+            return;
+
+        auto waveformArea = getLocalBounds().reduced(8);
+
+        const auto ratio = juce::jlimit(0.0,
+                                        1.0,
+                                        (static_cast<double>(xPosition) - waveformArea.getX())
+                                            / juce::jmax(1, waveformArea.getWidth()));
+
+        owner.setBackingTrackPositionSeconds(ratio * lengthSeconds);
+    }
+
+    MainComponent& owner;
+    juce::AudioThumbnail thumbnail;
+    juce::File currentTrackFile;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(WaveformView)
+};
+
+class MainComponent::LevelMeterComponent final : public juce::Component,
+                                                 private juce::Timer
+{
+public:
+    explicit LevelMeterComponent(MainComponent& ownerToUse)
+        : owner(ownerToUse)
+    {
+        startTimerHz(30);
+    }
+
+    ~LevelMeterComponent() override
+    {
+        stopTimer();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+
+        g.fillAll(juce::Colour(0xff141414));
+        g.setColour(juce::Colour(0xff343434));
+        g.drawRect(bounds, 1);
+
+        auto area = bounds.reduced(8);
+
+        auto leftRow = area.removeFromTop(22);
+        area.removeFromTop(6);
+        auto rightRow = area.removeFromTop(22);
+
+        drawMeterRow(g, leftRow, "L", owner.getOutputPeakLeft());
+        drawMeterRow(g, rightRow, "R", owner.getOutputPeakRight());
+    }
+
+private:
+    void timerCallback() override
+    {
+        repaint();
+    }
+
+    static void drawMeterRow(juce::Graphics& g,
+                         juce::Rectangle<int> row,
+                         const juce::String& label,
+                         float peak)
+    {
+        peak = juce::jlimit(0.0f, 1.0f, peak);
+
+        auto labelArea = row.removeFromLeft(24);
+
+        g.setColour(juce::Colours::lightgrey);
+        g.drawText(label, labelArea, juce::Justification::centredLeft);
+
+        g.setColour(juce::Colour(0xff242424));
+        g.fillRect(row);
+
+        const auto filledWidth = static_cast<int>(row.getWidth() * peak);
+        auto filled = row.withWidth(filledWidth);
+
+        g.setColour(peak > 0.95f ? juce::Colours::red : juce::Colours::lightgreen);
+        g.fillRect(filled);
+
+        g.setColour(juce::Colour(0xff555555));
+        g.drawRect(row, 1);
+
+        const auto db = peak > 0.0001f
+                    ? juce::Decibels::gainToDecibels(peak)
+                    : -80.0f;
+
+        g.setColour(juce::Colours::white.withAlpha(0.85f));
+        g.drawText(juce::String(db, 1) + " dB",
+                row.reduced(6, 0),
+                juce::Justification::centredRight);
+    }
+
+    MainComponent& owner;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LevelMeterComponent)
+};
+
+
 class MainComponent::TrackControlPanel final : public juce::Component,
                                                private juce::Timer
 {
 public:
     explicit TrackControlPanel(MainComponent& ownerToUse)
-        : owner(ownerToUse)
+        : owner(ownerToUse),
+          waveformView(ownerToUse),
+          levelMeter(ownerToUse)
     {
         titleLabel.setText("Track Controls", juce::dontSendNotification);
         titleLabel.setFont(juce::FontOptions(20.0f, juce::Font::bold));
@@ -2075,18 +2407,7 @@ public:
         trackLabel.setText("Track: none loaded", juce::dontSendNotification);
         trackLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
-        positionLabel.setText("Position:", juce::dontSendNotification);
-        positionLabel.setColour(juce::Label::textColourId, juce::Colours::white);
-
-        positionSlider.setRange(0.0, 1.0, 0.01);
-        positionSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 90, 24);
-        positionSlider.onValueChange = [this]
-        {
-            if (! ignorePositionSliderChange)
-                owner.setBackingTrackPositionSeconds(positionSlider.getValue());
-        };
-
-        timeLabel.setText("00:00 / 00:00", juce::dontSendNotification);
+        timeLabel.setText("Time: 00:00 / 00:00", juce::dontSendNotification);
         timeLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         timeLabel.setJustificationType(juce::Justification::centredRight);
 
@@ -2144,14 +2465,29 @@ public:
             owner.toggleRecording();
         };
 
+        openFolderButton.setButtonText("Open Recordings Folder");
+        openFolderButton.onClick = [this]
+        {
+            owner.openRecordingsFolder();
+        };
+
+        openLastButton.setButtonText("Open Last Recording");
+        openLastButton.onClick = [this]
+        {
+            owner.openLastRecording();
+        };
+
+        levelTitleLabel.setText("Output Level:", juce::dontSendNotification);
+        levelTitleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
         statusLabel.setText("Ready", juce::dontSendNotification);
         statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
         addAndMakeVisible(titleLabel);
         addAndMakeVisible(trackLabel);
-        addAndMakeVisible(positionLabel);
-        addAndMakeVisible(positionSlider);
         addAndMakeVisible(timeLabel);
+
+        addAndMakeVisible(waveformView);
 
         addAndMakeVisible(restartButton);
         addAndMakeVisible(back10Button);
@@ -2162,10 +2498,16 @@ public:
 
         addAndMakeVisible(delayLabel);
         addAndMakeVisible(delaySlider);
+
         addAndMakeVisible(recordButton);
+        addAndMakeVisible(openFolderButton);
+        addAndMakeVisible(openLastButton);
+
+        addAndMakeVisible(levelTitleLabel);
+        addAndMakeVisible(levelMeter);
         addAndMakeVisible(statusLabel);
 
-        setSize(720, 260);
+        setSize(860, 470);
         startTimerHz(10);
         refreshState();
     }
@@ -2179,17 +2521,15 @@ public:
     {
         auto area = getLocalBounds().reduced(16);
 
-        titleLabel.setBounds(area.removeFromTop(28));
+        auto titleRow = area.removeFromTop(30);
+        titleLabel.setBounds(titleRow.removeFromLeft(250));
+        timeLabel.setBounds(titleRow);
 
         area.removeFromTop(6);
         trackLabel.setBounds(area.removeFromTop(24));
 
         area.removeFromTop(10);
-
-        auto positionRow = area.removeFromTop(36);
-        positionLabel.setBounds(positionRow.removeFromLeft(80));
-        positionSlider.setBounds(positionRow.removeFromLeft(480));
-        timeLabel.setBounds(positionRow);
+        waveformView.setBounds(area.removeFromTop(150));
 
         area.removeFromTop(12);
 
@@ -2215,6 +2555,18 @@ public:
         recordButton.setBounds(delayRow.removeFromLeft(150));
 
         area.removeFromTop(10);
+
+        auto openRow = area.removeFromTop(34);
+        openFolderButton.setBounds(openRow.removeFromLeft(210));
+        openRow.removeFromLeft(10);
+        openLastButton.setBounds(openRow.removeFromLeft(190));
+
+        area.removeFromTop(12);
+
+        levelTitleLabel.setBounds(area.removeFromTop(22));
+        levelMeter.setBounds(area.removeFromTop(64));
+
+        area.removeFromTop(10);
         statusLabel.setBounds(area.removeFromTop(28));
     }
 
@@ -2229,12 +2581,10 @@ private:
         const auto lengthSeconds = owner.getBackingTrackLengthSeconds();
         const auto positionSeconds = owner.getBackingTrackPositionSeconds();
 
-        ignorePositionSliderChange = true;
-        positionSlider.setRange(0.0, juce::jmax(1.0, lengthSeconds), 0.01);
-        positionSlider.setValue(positionSeconds, juce::dontSendNotification);
-        ignorePositionSliderChange = false;
-
-        timeLabel.setText(formatTime(positionSeconds) + " / " + formatTime(lengthSeconds),
+        timeLabel.setText("Time: "
+                          + formatTime(positionSeconds)
+                          + " / "
+                          + formatTime(lengthSeconds),
                           juce::dontSendNotification);
 
         playPauseButton.setButtonText(owner.backingTrackPlaying.load() ? "Pause" : "Play");
@@ -2248,32 +2598,36 @@ private:
             trackLabel.setText("Track: none loaded", juce::dontSendNotification);
 
         if (owner.recordingEnabled.load())
-            statusLabel.setText("Recording active: " + owner.currentRecordingFile.getFileName(),
+        {
+            statusLabel.setText("Recording active: "
+                                + formatTime(owner.getRecordingElapsedSeconds())
+                                + " -> "
+                                + owner.currentRecordingFile.getFileName(),
                                 juce::dontSendNotification);
+
+            statusLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+        }
         else if (owner.currentRecordingFile.existsAsFile())
+        {
             statusLabel.setText("Last recording: " + owner.currentRecordingFile.getFileName(),
                                 juce::dontSendNotification);
+
+            statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgreen);
+        }
         else
+        {
             statusLabel.setText("Ready", juce::dontSendNotification);
-    }
-
-    static juce::String formatTime(double seconds)
-    {
-        seconds = juce::jmax(0.0, seconds);
-
-        const auto totalSeconds = static_cast<int>(seconds + 0.5);
-        const auto minutes = totalSeconds / 60;
-        const auto remainingSeconds = totalSeconds % 60;
-
-        return juce::String::formatted("%02d:%02d", minutes, remainingSeconds);
+            statusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+        }
     }
 
     MainComponent& owner;
 
+    WaveformView waveformView;
+    LevelMeterComponent levelMeter;
+
     juce::Label titleLabel;
     juce::Label trackLabel;
-    juce::Label positionLabel;
-    juce::Slider positionSlider;
     juce::Label timeLabel;
 
     juce::TextButton restartButton;
@@ -2285,10 +2639,13 @@ private:
 
     juce::Label delayLabel;
     juce::Slider delaySlider;
-    juce::TextButton recordButton;
-    juce::Label statusLabel;
 
-    bool ignorePositionSliderChange = false;
+    juce::TextButton recordButton;
+    juce::TextButton openFolderButton;
+    juce::TextButton openLastButton;
+
+    juce::Label levelTitleLabel;
+    juce::Label statusLabel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TrackControlPanel)
 };
