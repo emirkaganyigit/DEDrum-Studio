@@ -89,6 +89,8 @@ private:
     class EffectsPanel;
     class WaveformView;
     class LevelMeterComponent;
+    class OutputHistoryView;
+
     static constexpr int maxVoiceCount = 48;
     static constexpr int pendingEventQueueSize = 128;
     static constexpr int maxChokeGroupCount = 8;

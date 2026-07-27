@@ -1,5 +1,5 @@
 #include "MainComponent.h"
-
+#include <vector>
 #include <cmath>
 
 namespace
@@ -2390,15 +2390,171 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LevelMeterComponent)
 };
 
+class MainComponent::OutputHistoryView final : public juce::Component,
+                                               private juce::Timer
+{
+public:
+    explicit OutputHistoryView(MainComponent& ownerToUse)
+        : owner(ownerToUse)
+    {
+        startTimerHz(30);
+    }
+
+    ~OutputHistoryView() override
+    {
+        stopTimer();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto bounds = getLocalBounds();
+
+        g.fillAll(juce::Colour(0xff141414));
+        g.setColour(juce::Colour(0xff343434));
+        g.drawRect(bounds, 1);
+
+        auto area = bounds.reduced(8);
+
+        if (leftHistory.empty() && rightHistory.empty())
+        {
+            g.setColour(juce::Colours::grey);
+            g.drawFittedText("Recording level graph will appear here while recording.",
+                             area,
+                             juce::Justification::centred,
+                             2);
+            return;
+        }
+
+        const auto halfHeight = area.getHeight() / 2;
+
+        auto leftArea = area.removeFromTop(halfHeight - 3);
+        area.removeFromTop(6);
+        auto rightArea = area;
+
+        drawHistory(g, leftArea, "L", leftHistory);
+        drawHistory(g, rightArea, "R", rightHistory);
+
+        g.setColour(juce::Colours::white.withAlpha(0.65f));
+
+        const auto statusText = owner.recordingEnabled.load()
+                            ? "Recording..."
+                            : "Last recording level history";
+
+        g.drawText(statusText,
+                   bounds.reduced(10).removeFromTop(20),
+                   juce::Justification::centredRight);
+    }
+
+private:
+    void timerCallback() override
+    {
+        const bool recordingNow = owner.recordingEnabled.load();
+
+        if (recordingNow && ! wasRecording)
+        {
+            leftHistory.clear();
+            rightHistory.clear();
+        }
+
+        wasRecording = recordingNow;
+
+        if (recordingNow)
+        {
+            appendPeak(owner.getOutputPeakLeft(), owner.getOutputPeakRight());
+        }
+
+        repaint();
+    }
+
+    void appendPeak(float leftPeak, float rightPeak)
+    {
+        leftPeak = juce::jlimit(0.0f, 1.0f, leftPeak);
+        rightPeak = juce::jlimit(0.0f, 1.0f, rightPeak);
+
+        leftHistory.push_back(leftPeak);
+        rightHistory.push_back(rightPeak);
+
+        while (leftHistory.size() > maxHistoryPoints)
+            leftHistory.erase(leftHistory.begin());
+
+        while (rightHistory.size() > maxHistoryPoints)
+            rightHistory.erase(rightHistory.begin());
+    }
+
+    static void drawHistory(juce::Graphics& g,
+                            juce::Rectangle<int> area,
+                            const juce::String& label,
+                            const std::vector<float>& history)
+    {
+        g.setColour(juce::Colour(0xff202020));
+        g.fillRect(area);
+
+        g.setColour(juce::Colour(0xff555555));
+        g.drawRect(area, 1);
+
+        auto labelArea = area.removeFromLeft(24);
+
+        g.setColour(juce::Colours::lightgrey);
+        g.drawText(label, labelArea, juce::Justification::centredLeft);
+
+        auto graphArea = area.reduced(4, 3);
+
+        if (history.empty() || graphArea.getWidth() <= 1)
+            return;
+
+        juce::Path path;
+
+        const auto bottom = static_cast<float>(graphArea.getBottom());
+        const auto height = static_cast<float>(graphArea.getHeight());
+        const auto width = static_cast<float>(juce::jmax(1, graphArea.getWidth()));
+        const auto count = static_cast<int>(history.size());
+
+        for (int i = 0; i < count; ++i)
+        {
+            const auto x = static_cast<float>(graphArea.getX())
+                         + (static_cast<float>(i) / static_cast<float>(juce::jmax(1, count - 1))) * width;
+
+            const auto peak = juce::jlimit(0.0f, 1.0f, history[static_cast<size_t>(i)]);
+            const auto y = bottom - (peak * height);
+
+            if (i == 0)
+                path.startNewSubPath(x, y);
+            else
+                path.lineTo(x, y);
+        }
+
+        g.setColour(juce::Colour(0xff7aa7ff));
+        g.strokePath(path, juce::PathStrokeType(2.0f));
+
+        const auto lastPeak = history.back();
+
+        g.setColour(lastPeak > 0.95f ? juce::Colours::red : juce::Colours::lightgreen);
+
+        const auto lastBarWidth = static_cast<int>(graphArea.getWidth() * lastPeak);
+        g.fillRect(graphArea.withWidth(lastBarWidth).withHeight(3).withY(graphArea.getBottom() - 3));
+    }
+
+    MainComponent& owner;
+
+    std::vector<float> leftHistory;
+    std::vector<float> rightHistory;
+
+    bool wasRecording = false;
+
+    static constexpr size_t maxHistoryPoints = 1800;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OutputHistoryView)
+};
 
 class MainComponent::TrackControlPanel final : public juce::Component,
                                                private juce::Timer
 {
 public:
     explicit TrackControlPanel(MainComponent& ownerToUse)
-        : owner(ownerToUse),
-          waveformView(ownerToUse),
-          levelMeter(ownerToUse)
+    : owner(ownerToUse),
+      waveformView(ownerToUse),
+      levelMeter(ownerToUse),
+      outputHistoryView(ownerToUse)
     {
         titleLabel.setText("Track Controls", juce::dontSendNotification);
         titleLabel.setFont(juce::FontOptions(20.0f, juce::Font::bold));
@@ -2477,6 +2633,9 @@ public:
             owner.openLastRecording();
         };
 
+
+        recordingGraphTitleLabel.setText("Recording Level Graph:", juce::dontSendNotification);
+        recordingGraphTitleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
         levelTitleLabel.setText("Output Level:", juce::dontSendNotification);
         levelTitleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 
@@ -2503,11 +2662,14 @@ public:
         addAndMakeVisible(openFolderButton);
         addAndMakeVisible(openLastButton);
 
+        addAndMakeVisible(recordingGraphTitleLabel);
+        addAndMakeVisible(outputHistoryView);
+
         addAndMakeVisible(levelTitleLabel);
         addAndMakeVisible(levelMeter);
         addAndMakeVisible(statusLabel);
 
-        setSize(860, 470);
+        setSize(900, 650);
         startTimerHz(10);
         refreshState();
     }
@@ -2560,6 +2722,11 @@ public:
         openFolderButton.setBounds(openRow.removeFromLeft(210));
         openRow.removeFromLeft(10);
         openLastButton.setBounds(openRow.removeFromLeft(190));
+
+        area.removeFromTop(12);
+
+        recordingGraphTitleLabel.setBounds(area.removeFromTop(22));
+        outputHistoryView.setBounds(area.removeFromTop(96));
 
         area.removeFromTop(12);
 
@@ -2625,6 +2792,7 @@ private:
 
     WaveformView waveformView;
     LevelMeterComponent levelMeter;
+    OutputHistoryView outputHistoryView;
 
     juce::Label titleLabel;
     juce::Label trackLabel;
@@ -2644,8 +2812,10 @@ private:
     juce::TextButton openFolderButton;
     juce::TextButton openLastButton;
 
+    juce::Label recordingGraphTitleLabel;
     juce::Label levelTitleLabel;
     juce::Label statusLabel;
+
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TrackControlPanel)
 };
