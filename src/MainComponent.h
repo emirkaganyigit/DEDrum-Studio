@@ -107,9 +107,22 @@ private:
     void reloadSamples();
     void updateSampleFolderLabel();
 
+    void chooseBackingTrack();
+    bool loadBackingTrackFile(const juce::File& file);
+    void toggleBackingTrackPlayback();
+    void updateBackingTrackLabel();
+    float getNextBackingTrackSample();
+
+    void toggleRecording();
+    void startRecording();
+    void stopRecording();
+    juce::File createRecordingFile() const;
+    void updateRecordingStatusLabel();
+
     void showAudioSettings();
     void updateAudioStatusLabel();
     float applyVelocityCurve(float velocity) const;
+    float getMixerGainForVoiceType(VoiceType type) const;
 
     void requestStopAllVoices();
     void stopAllActiveVoices();
@@ -156,10 +169,36 @@ private:
     juce::TextButton panicButton;
     juce::Label velocityCurveLabel;
     juce::Slider velocityCurveSlider;
+    juce::Label mixerLabel;
+
+    juce::Label kickLevelLabel;
+    juce::Slider kickLevelSlider;
+
+    juce::Label snareLevelLabel;
+    juce::Slider snareLevelSlider;
+
+    juce::Label tomLevelLabel;
+    juce::Slider tomLevelSlider;
+
+    juce::Label hihatLevelLabel;
+    juce::Slider hihatLevelSlider;
+
+    juce::Label cymbalLevelLabel;
+    juce::Slider cymbalLevelSlider;
 
     juce::Label sampleFolderLabel;
     juce::TextButton chooseSampleFolderButton;
     juce::TextButton reloadSamplesButton;
+
+    juce::Label backingTrackLabel;
+    juce::TextButton chooseBackingTrackButton;
+    juce::TextButton playBackingTrackButton;
+
+    juce::Label backingTrackVolumeLabel;
+    juce::Slider backingTrackVolumeSlider;
+
+    juce::TextButton recordButton;
+    juce::Label recordingStatusLabel;
 
     juce::Label midiInputLabel;
     juce::ComboBox midiInputBox;
@@ -170,16 +209,41 @@ private:
     std::unique_ptr<juce::MidiInput> activeMidiInput;
 
     std::unique_ptr<juce::FileChooser> sampleFolderChooser;
+    std::unique_ptr<juce::FileChooser> backingTrackChooser;
+
     juce::File sampleDirectory;
+    juce::File backingTrackFile;
+    juce::File currentRecordingFile;
 
     juce::ApplicationProperties appProperties;
 
     juce::AudioFormatManager audioFormatManager;
     std::array<SampleSlot, 128> sampleSlots {};
 
+    juce::CriticalSection backingTrackLock;
+    juce::AudioBuffer<float> backingTrackBuffer;
+    double backingTrackSampleRate = 0.0;
+    double backingTrackReadPosition = 0.0;
+
+    std::atomic<bool> backingTrackLoaded { false };
+    std::atomic<bool> backingTrackPlaying { false };
+    std::atomic<float> backingTrackGain { 0.70f };
+
+    juce::TimeSliceThread recordingThread { "DEDrum Recorder Thread" };
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> threadedRecordingWriter;
+    std::atomic<juce::AudioFormatWriter::ThreadedWriter*> activeRecordingWriter { nullptr };
+    std::atomic<bool> recordingEnabled { false };
+
+
+
     std::atomic<bool> testToneEnabled { false };
     std::atomic<float> masterGain { 0.85f };
     std::atomic<float> velocityCurve { 1.0f };
+    std::atomic<float> kickLevel { 1.0f };
+    std::atomic<float> snareLevel { 1.0f };
+    std::atomic<float> tomLevel { 1.0f };
+    std::atomic<float> hihatLevel { 1.0f };
+    std::atomic<float> cymbalLevel { 1.0f };
     std::atomic<bool> stopAllVoicesRequested { false };
 
     std::array<PendingNoteEvent, pendingEventQueueSize> pendingNoteEvents {};

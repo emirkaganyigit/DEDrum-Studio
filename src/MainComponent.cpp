@@ -69,6 +69,38 @@ MainComponent::MainComponent()
         saveSettings();
     };
 
+    mixerLabel.setText("Group Volumes:", juce::dontSendNotification);
+    mixerLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    auto setupLevelSlider = [this](juce::Label& label,
+                                   juce::Slider& slider,
+                                   const juce::String& labelText,
+                                   std::atomic<float>& target)
+    {
+        label.setText(labelText, juce::dontSendNotification);
+        label.setColour(juce::Label::textColourId, juce::Colours::white);
+
+        slider.setRange(0.0, 1.50, 0.01);
+        slider.setValue(1.0, juce::dontSendNotification);
+        slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 55, 24);
+        slider.setNumDecimalPlacesToDisplay(2);
+
+        auto* sliderPtr = &slider;
+        auto* targetPtr = &target;
+
+        slider.onValueChange = [this, sliderPtr, targetPtr]
+        {
+            targetPtr->store(static_cast<float>(sliderPtr->getValue()));
+            saveSettings();
+        };
+    };
+
+    setupLevelSlider(kickLevelLabel, kickLevelSlider, "Kick:", kickLevel);
+    setupLevelSlider(snareLevelLabel, snareLevelSlider, "Snare:", snareLevel);
+    setupLevelSlider(tomLevelLabel, tomLevelSlider, "Toms:", tomLevel);
+    setupLevelSlider(hihatLevelLabel, hihatLevelSlider, "Hi-hat:", hihatLevel);
+    setupLevelSlider(cymbalLevelLabel, cymbalLevelSlider, "Cymbals:", cymbalLevel);
+
     sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
     sampleFolderLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
@@ -83,6 +115,42 @@ MainComponent::MainComponent()
     {
         reloadSamples();
     };
+        backingTrackLabel.setText("Track: none loaded", juce::dontSendNotification);
+    backingTrackLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+
+    chooseBackingTrackButton.setButtonText("Load Track");
+    chooseBackingTrackButton.onClick = [this]
+    {
+        chooseBackingTrack();
+    };
+
+    playBackingTrackButton.setButtonText("Play Track");
+    playBackingTrackButton.onClick = [this]
+    {
+        toggleBackingTrackPlayback();
+    };
+
+    backingTrackVolumeLabel.setText("Track Volume:", juce::dontSendNotification);
+    backingTrackVolumeLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    backingTrackVolumeSlider.setRange(0.0, 1.25, 0.01);
+    backingTrackVolumeSlider.setValue(0.70, juce::dontSendNotification);
+    backingTrackVolumeSlider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
+    backingTrackVolumeSlider.setNumDecimalPlacesToDisplay(2);
+    backingTrackVolumeSlider.onValueChange = [this]
+    {
+        backingTrackGain.store(static_cast<float>(backingTrackVolumeSlider.getValue()));
+        saveSettings();
+    };
+
+    recordButton.setButtonText("Record");
+    recordButton.onClick = [this]
+    {
+        toggleRecording();
+    };
+
+    recordingStatusLabel.setText("Recording: stopped", juce::dontSendNotification);
+    recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
     midiInputLabel.setText("MIDI Input:", juce::dontSendNotification);
     midiInputLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -120,16 +188,42 @@ MainComponent::MainComponent()
     addAndMakeVisible(panicButton);
     addAndMakeVisible(velocityCurveLabel);
     addAndMakeVisible(velocityCurveSlider);
+    addAndMakeVisible(mixerLabel);
+
+    addAndMakeVisible(kickLevelLabel);
+    addAndMakeVisible(kickLevelSlider);
+
+    addAndMakeVisible(snareLevelLabel);
+    addAndMakeVisible(snareLevelSlider);
+
+    addAndMakeVisible(tomLevelLabel);
+    addAndMakeVisible(tomLevelSlider);
+
+    addAndMakeVisible(hihatLevelLabel);
+    addAndMakeVisible(hihatLevelSlider);
+
+    addAndMakeVisible(cymbalLevelLabel);
+    addAndMakeVisible(cymbalLevelSlider);   
+
     addAndMakeVisible(sampleFolderLabel);
     addAndMakeVisible(chooseSampleFolderButton);
     addAndMakeVisible(reloadSamplesButton);
+    addAndMakeVisible(backingTrackLabel);
+    addAndMakeVisible(chooseBackingTrackButton);
+    addAndMakeVisible(playBackingTrackButton);
+    addAndMakeVisible(backingTrackVolumeLabel);
+    addAndMakeVisible(backingTrackVolumeSlider);
+
+    addAndMakeVisible(recordButton);
+    addAndMakeVisible(recordingStatusLabel);
 
     addAndMakeVisible(midiInputLabel);
     addAndMakeVisible(midiInputBox);
     addAndMakeVisible(refreshMidiButton);
     addAndMakeVisible(midiMonitor);
 
-    setSize(950, 650);
+    setSize(980,880);
+    recordingThread.startThread();
 
     initialiseDefaultSampleDirectory();
     loadSavedSettings();
@@ -146,6 +240,9 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+
+    stopRecording();
+    recordingThread.stopThread(1000);
 
     saveSettings();
     closeMidiInput();
@@ -212,6 +309,8 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
         for (auto& voice : voices)
             currentSample += getNextVoiceSample(voice);
 
+        currentSample += getNextBackingTrackSample();
+
         const float outputGain = masterGain.load(std::memory_order_relaxed);
         currentSample *= outputGain;
 
@@ -231,6 +330,21 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
         juce::dsp::ProcessContextReplacing<float> context(subBlock);
         outputLimiter.process(context);
     }
+
+    if (auto* writer = activeRecordingWriter.load(std::memory_order_acquire))
+{
+    if (buffer->getNumChannels() > 0 && bufferToFill.numSamples > 0)
+    {
+        const float* channels[2];
+
+        channels[0] = buffer->getReadPointer(0, bufferToFill.startSample);
+        channels[1] = buffer->getNumChannels() > 1
+                    ? buffer->getReadPointer(1, bufferToFill.startSample)
+                    : channels[0];
+
+        writer->write(channels, bufferToFill.numSamples);
+    }
+}
 }
 
 void MainComponent::releaseResources()
@@ -324,7 +438,53 @@ void MainComponent::resized()
     velocityCurveSlider.setBounds(velocityRow.removeFromLeft(360));
 
     area.removeFromTop(10);
+
+    auto mixerRow1 = area.removeFromTop(34);
+    mixerLabel.setBounds(mixerRow1.removeFromLeft(130));
+
+    kickLevelLabel.setBounds(mixerRow1.removeFromLeft(50));
+    kickLevelSlider.setBounds(mixerRow1.removeFromLeft(150));
+    mixerRow1.removeFromLeft(10);
+
+    snareLevelLabel.setBounds(mixerRow1.removeFromLeft(60));
+    snareLevelSlider.setBounds(mixerRow1.removeFromLeft(150));
+    mixerRow1.removeFromLeft(10);
+
+    tomLevelLabel.setBounds(mixerRow1.removeFromLeft(55));
+    tomLevelSlider.setBounds(mixerRow1.removeFromLeft(150));
+
+    area.removeFromTop(6);
+
+    auto mixerRow2 = area.removeFromTop(34);
+    mixerRow2.removeFromLeft(130);
+
+    hihatLevelLabel.setBounds(mixerRow2.removeFromLeft(60));
+    hihatLevelSlider.setBounds(mixerRow2.removeFromLeft(150));
+    mixerRow2.removeFromLeft(10);
+
+    cymbalLevelLabel.setBounds(mixerRow2.removeFromLeft(75));
+    cymbalLevelSlider.setBounds(mixerRow2.removeFromLeft(150));
+
+    area.removeFromTop(10);
     audioStatusLabel.setBounds(area.removeFromTop(42));
+
+    area.removeFromTop(10);
+    backingTrackLabel.setBounds(area.removeFromTop(28));
+
+    auto backingRow = area.removeFromTop(36);
+    chooseBackingTrackButton.setBounds(backingRow.removeFromLeft(130));
+    backingRow.removeFromLeft(12);
+    playBackingTrackButton.setBounds(backingRow.removeFromLeft(130));
+    backingRow.removeFromLeft(20);
+    backingTrackVolumeLabel.setBounds(backingRow.removeFromLeft(120));
+    backingTrackVolumeSlider.setBounds(backingRow.removeFromLeft(260));
+
+    area.removeFromTop(10);
+
+    auto recordingRow = area.removeFromTop(36);
+    recordButton.setBounds(recordingRow.removeFromLeft(130));
+    recordingRow.removeFromLeft(12);
+    recordingStatusLabel.setBounds(recordingRow);
 
     area.removeFromTop(14);
     sampleFolderLabel.setBounds(area.removeFromTop(28));
@@ -459,6 +619,46 @@ void MainComponent::loadSavedSettings()
 
     velocityCurve.store(safeVelocityCurve);
     velocityCurveSlider.setValue(safeVelocityCurve, juce::dontSendNotification);
+
+    auto loadLevelSetting = [settings](const juce::String& key,
+                                   std::atomic<float>& target,
+                                   juce::Slider& slider)
+{
+        const auto savedValue = static_cast<float>(
+            settings->getDoubleValue(key, static_cast<double>(target.load()))
+        );
+
+        const auto safeValue = juce::jlimit(0.0f, 1.50f, savedValue);
+
+        target.store(safeValue);
+        slider.setValue(safeValue, juce::dontSendNotification);
+};
+
+    loadLevelSetting("kickLevel", kickLevel, kickLevelSlider);
+    loadLevelSetting("snareLevel", snareLevel, snareLevelSlider);
+    loadLevelSetting("tomLevel", tomLevel, tomLevelSlider);
+    loadLevelSetting("hihatLevel", hihatLevel, hihatLevelSlider);
+    loadLevelSetting("cymbalLevel", cymbalLevel, cymbalLevelSlider);
+
+    const auto savedBackingGain = static_cast<float>(
+        settings->getDoubleValue("backingTrackGain", static_cast<double>(backingTrackGain.load()))
+    );
+
+    const auto safeBackingGain = juce::jlimit(0.0f, 1.25f, savedBackingGain);
+
+    backingTrackGain.store(safeBackingGain);
+    backingTrackVolumeSlider.setValue(safeBackingGain, juce::dontSendNotification);
+
+    const auto savedBackingTrackPath = settings->getValue("backingTrackFile");
+
+    if (savedBackingTrackPath.isNotEmpty())
+    {
+        const juce::File savedBackingTrack(savedBackingTrackPath);
+
+        if (savedBackingTrack.existsAsFile())
+            loadBackingTrackFile(savedBackingTrack);
+    }
+
 }
 
 void MainComponent::saveSettings()
@@ -471,6 +671,17 @@ void MainComponent::saveSettings()
     settings->setValue("sampleFolder", sampleDirectory.getFullPathName());
     settings->setValue("masterGain", static_cast<double>(masterGain.load()));
     settings->setValue("velocityCurve", static_cast<double>(velocityCurve.load()));
+
+    settings->setValue("backingTrackGain", static_cast<double>(backingTrackGain.load()));
+
+    if (backingTrackFile.existsAsFile())
+        settings->setValue("backingTrackFile", backingTrackFile.getFullPathName());
+
+    settings->setValue("kickLevel", static_cast<double>(kickLevel.load()));
+    settings->setValue("snareLevel", static_cast<double>(snareLevel.load()));
+    settings->setValue("tomLevel", static_cast<double>(tomLevel.load()));
+    settings->setValue("hihatLevel", static_cast<double>(hihatLevel.load()));
+    settings->setValue("cymbalLevel", static_cast<double>(cymbalLevel.load()));
     auto audioDeviceState = deviceManager.createStateXml();
 
     if (audioDeviceState != nullptr)
@@ -560,7 +771,311 @@ void MainComponent::updateSampleFolderLabel()
     sampleFolderLabel.setText("Sample Folder: " + sampleDirectory.getFullPathName(),
                               juce::dontSendNotification);
 }
+void MainComponent::chooseBackingTrack()
+{
+    const auto startDirectory = backingTrackFile.existsAsFile()
+                              ? backingTrackFile.getParentDirectory()
+                              : sampleDirectory;
 
+    backingTrackChooser = std::make_unique<juce::FileChooser>(
+        "Choose track",
+        startDirectory,
+        "*.wav;*.aiff;*.aif;*.flac;*.mp3"
+    );
+
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+
+    backingTrackChooser->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            const auto result = chooser.getResult();
+
+            if (! result.existsAsFile())
+                return;
+
+            if (safeThis->loadBackingTrackFile(result))
+                safeThis->saveSettings();
+        }
+    );
+}
+
+bool MainComponent::loadBackingTrackFile(const juce::File& file)
+{
+    if (! file.existsAsFile())
+    {
+        appendMidiLogMessage("Track not found: " + file.getFullPathName());
+        return false;
+    }
+
+    std::unique_ptr<juce::AudioFormatReader> reader(audioFormatManager.createReaderFor(file));
+
+    if (reader == nullptr)
+    {
+        appendMidiLogMessage("Failed to read track: " + file.getFullPathName());
+        return false;
+    }
+
+    const auto lengthInSamples = static_cast<int>(reader->lengthInSamples);
+
+    if (lengthInSamples <= 0)
+    {
+        appendMidiLogMessage("Track is empty: " + file.getFullPathName());
+        return false;
+    }
+
+    juce::AudioBuffer<float> loadedBuffer;
+    loadedBuffer.setSize(static_cast<int>(reader->numChannels), lengthInSamples);
+
+    reader->read(&loadedBuffer,
+                 0,
+                 lengthInSamples,
+                 0,
+                 true,
+                 true);
+
+    {
+        const juce::ScopedLock lock(backingTrackLock);
+
+        backingTrackPlaying.store(false);
+        backingTrackLoaded.store(false);
+
+        backingTrackBuffer.makeCopyOf(loadedBuffer);
+        backingTrackSampleRate = reader->sampleRate;
+        backingTrackReadPosition = 0.0;
+        backingTrackFile = file;
+
+        backingTrackLoaded.store(true);
+    }
+
+    updateBackingTrackLabel();
+    appendMidiLogMessage("Loaded track: " + file.getFullPathName());
+
+    return true;
+}
+
+void MainComponent::toggleBackingTrackPlayback()
+{
+    if (! backingTrackLoaded.load())
+    {
+        appendMidiLogMessage("No track loaded.");
+        return;
+    }
+
+    if (backingTrackPlaying.load())
+    {
+        backingTrackPlaying.store(false);
+
+        const juce::ScopedLock lock(backingTrackLock);
+        backingTrackReadPosition = 0.0;
+
+        playBackingTrackButton.setButtonText("Play Track");
+        appendMidiLogMessage("Track stopped.");
+        return;
+    }
+
+    {
+        const juce::ScopedLock lock(backingTrackLock);
+
+        if (backingTrackReadPosition >= static_cast<double>(backingTrackBuffer.getNumSamples() - 1))
+            backingTrackReadPosition = 0.0;
+    }
+
+    backingTrackPlaying.store(true);
+    playBackingTrackButton.setButtonText("Stop Track");
+    appendMidiLogMessage("Track playing.");
+}
+
+void MainComponent::updateBackingTrackLabel()
+{
+    if (backingTrackFile.existsAsFile())
+    {
+        backingTrackLabel.setText("Track: " + backingTrackFile.getFileName(),
+                                  juce::dontSendNotification);
+        backingTrackLabel.setTooltip(backingTrackFile.getFullPathName());
+        return;
+    }
+
+    backingTrackLabel.setText("Track: none loaded", juce::dontSendNotification);
+    backingTrackLabel.setTooltip({});
+}
+
+float MainComponent::getNextBackingTrackSample()
+{
+    if (! backingTrackLoaded.load(std::memory_order_relaxed)
+        || ! backingTrackPlaying.load(std::memory_order_relaxed))
+    {
+        return 0.0f;
+    }
+
+    juce::ScopedTryLock lock(backingTrackLock);
+
+    if (! lock.isLocked())
+        return 0.0f;
+
+    const int totalSamples = backingTrackBuffer.getNumSamples();
+
+    if (totalSamples <= 0)
+    {
+        backingTrackPlaying.store(false);
+        return 0.0f;
+    }
+
+    if (backingTrackReadPosition >= static_cast<double>(totalSamples - 1))
+    {
+        backingTrackPlaying.store(false);
+        backingTrackReadPosition = 0.0;
+        return 0.0f;
+    }
+
+    const int index = static_cast<int>(backingTrackReadPosition);
+    const float fraction = static_cast<float>(backingTrackReadPosition - static_cast<double>(index));
+
+    float mixedSample = 0.0f;
+
+    for (int channel = 0; channel < backingTrackBuffer.getNumChannels(); ++channel)
+    {
+        const float sampleA = backingTrackBuffer.getSample(channel, index);
+        const float sampleB = backingTrackBuffer.getSample(channel, juce::jmin(index + 1, totalSamples - 1));
+
+        mixedSample += sampleA + ((sampleB - sampleA) * fraction);
+    }
+
+    mixedSample /= static_cast<float>(juce::jmax(1, backingTrackBuffer.getNumChannels()));
+
+    const double increment = backingTrackSampleRate > 0.0 && currentSampleRate > 0.0
+                           ? backingTrackSampleRate / currentSampleRate
+                           : 1.0;
+
+    backingTrackReadPosition += increment;
+
+    return mixedSample * backingTrackGain.load(std::memory_order_relaxed);
+}
+void MainComponent::toggleRecording()
+{
+    if (recordingEnabled.load())
+    {
+        stopRecording();
+        return;
+    }
+
+    startRecording();
+}
+
+void MainComponent::startRecording()
+{
+    if (activeRecordingWriter.load() != nullptr)
+        return;
+
+    auto outputFile = createRecordingFile();
+
+    if (outputFile == juce::File{})
+    {
+        appendMidiLogMessage("Failed to create recording file.");
+        return;
+    }
+
+    juce::WavAudioFormat wavFormat;
+
+    std::unique_ptr<juce::FileOutputStream> outputStream(outputFile.createOutputStream());
+
+    if (outputStream == nullptr || ! outputStream->openedOk())
+    {
+        appendMidiLogMessage("Failed to open recording file: " + outputFile.getFullPathName());
+        return;
+    }
+
+    std::unique_ptr<juce::AudioFormatWriter> writer(
+        wavFormat.createWriterFor(outputStream.get(),
+                                  currentSampleRate,
+                                  2,
+                                  24,
+                                  {},
+                                  0)
+    );
+
+    if (writer == nullptr)
+    {
+        appendMidiLogMessage("Failed to create WAV writer.");
+        return;
+    }
+
+    outputStream.release();
+
+    threadedRecordingWriter = std::make_unique<juce::AudioFormatWriter::ThreadedWriter>(
+        writer.release(),
+        recordingThread,
+        32768
+    );
+
+    currentRecordingFile = outputFile;
+    activeRecordingWriter.store(threadedRecordingWriter.get(), std::memory_order_release);
+    recordingEnabled.store(true);
+
+    updateRecordingStatusLabel();
+    appendMidiLogMessage("Recording started: " + currentRecordingFile.getFullPathName());
+}
+
+void MainComponent::stopRecording()
+{
+    auto* writer = activeRecordingWriter.exchange(nullptr, std::memory_order_acq_rel);
+
+    if (writer == nullptr && ! recordingEnabled.load())
+        return;
+
+    recordingEnabled.store(false);
+    threadedRecordingWriter.reset();
+
+    updateRecordingStatusLabel();
+
+    if (currentRecordingFile.existsAsFile())
+        appendMidiLogMessage("Recording saved: " + currentRecordingFile.getFullPathName());
+    else
+        appendMidiLogMessage("Recording stopped.");
+}
+
+juce::File MainComponent::createRecordingFile() const
+{
+    auto recordingsDirectory = juce::File::getCurrentWorkingDirectory()
+                                   .getChildFile("recordings");
+
+    if (! recordingsDirectory.isDirectory())
+        recordingsDirectory.createDirectory();
+
+    if (! recordingsDirectory.isDirectory())
+        return {};
+
+    auto timestamp = juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S");
+
+    return recordingsDirectory.getNonexistentChildFile("DEDrum_Recording_" + timestamp,
+                                                       ".wav",
+                                                       false);
+}
+
+void MainComponent::updateRecordingStatusLabel()
+{
+    if (recordingEnabled.load())
+    {
+        recordingStatusLabel.setText("Recording: active -> " + currentRecordingFile.getFileName(),
+                                     juce::dontSendNotification);
+        recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+        return;
+    }
+
+    if (currentRecordingFile.existsAsFile())
+    {
+        recordingStatusLabel.setText("Recording: saved -> " + currentRecordingFile.getFileName(),
+                                     juce::dontSendNotification);
+        recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgreen);
+        return;
+    }
+
+    recordingStatusLabel.setText("Recording: stopped", juce::dontSendNotification);
+    recordingStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+}
 void MainComponent::showAudioSettings()
 
 {
@@ -589,6 +1104,16 @@ void MainComponent::showAudioSettings()
 void MainComponent::timerCallback()
 {
     updateAudioStatusLabel();
+
+    playBackingTrackButton.setButtonText(backingTrackPlaying.load()
+                                             ? "Stop Track"
+                                             : "Play Track");
+
+    recordButton.setButtonText(recordingEnabled.load()
+                                   ? "Stop Recording"
+                                   : "Record");
+
+    updateRecordingStatusLabel();
 }
 
 void MainComponent::updateAudioStatusLabel()
@@ -876,6 +1401,30 @@ float MainComponent::getGainForVoiceType(VoiceType type, float velocity) const
 
     return safeVelocity;
 }
+float MainComponent::getMixerGainForVoiceType(VoiceType type) const
+{
+    switch (type)
+    {
+        case VoiceType::Kick:
+            return kickLevel.load(std::memory_order_relaxed);
+
+        case VoiceType::Snare:
+            return snareLevel.load(std::memory_order_relaxed);
+
+        case VoiceType::Tom:
+            return tomLevel.load(std::memory_order_relaxed);
+
+        case VoiceType::HiHat:
+        case VoiceType::PedalHiHat:
+            return hihatLevel.load(std::memory_order_relaxed);
+
+        case VoiceType::Cymbal:
+        case VoiceType::Ride:
+            return cymbalLevel.load(std::memory_order_relaxed);
+    }
+
+    return 1.0f;
+}
 int MainComponent::getCymbalChokeGroupForNote(int note) const
 {
     switch (note)
@@ -1021,7 +1570,8 @@ void MainComponent::triggerDrumVoice(int note, float velocity)
     voice->chokeGroup = mapping.chokeGroup;
     voice->type = mapping.type;
     voice->velocity = safeVelocity;
-    voice->gain = getGainForVoiceType(mapping.type, safeVelocity);
+    voice->gain = getGainForVoiceType(mapping.type, safeVelocity)
+            * getMixerGainForVoiceType(mapping.type);
     voice->phase = 0.0;
     voice->startFrequency = mapping.startFrequency;
     voice->endFrequency = mapping.endFrequency;
