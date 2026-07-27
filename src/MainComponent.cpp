@@ -134,6 +134,11 @@ MainComponent::MainComponent()
     {
         showTrackControls();
     };
+    effectsButton.setButtonText("Effects");
+    effectsButton.onClick = [this]
+    {
+        showEffectsWindow();
+    };
 
     backingTrackVolumeLabel.setText("Track Volume:", juce::dontSendNotification);
     backingTrackVolumeLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -217,6 +222,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(chooseBackingTrackButton);
     addAndMakeVisible(playBackingTrackButton);
     addAndMakeVisible(trackControlsButton);
+    addAndMakeVisible(effectsButton);
     addAndMakeVisible(backingTrackVolumeLabel);
     
     addAndMakeVisible(backingTrackVolumeSlider);
@@ -274,6 +280,7 @@ void MainComponent::prepareToPlay(int, double sampleRate)
 
     for (auto& voice : voices)
         voice.active = false;
+        prepareMasterEffects();
         prepareLimiter();
 }
 
@@ -335,6 +342,10 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
                                         static_cast<size_t>(bufferToFill.numSamples));
 
         juce::dsp::ProcessContextReplacing<float> context(subBlock);
+
+        bassFilter.process(context);
+        trebleFilter.process(context);
+        ambienceReverb.process(context);
         outputLimiter.process(context);
     }
 
@@ -479,14 +490,20 @@ void MainComponent::resized()
     backingTrackLabel.setBounds(area.removeFromTop(28));
 
     auto backingRow = area.removeFromTop(36);
-    chooseBackingTrackButton.setBounds(backingRow.removeFromLeft(130));
-    backingRow.removeFromLeft(12);
-    playBackingTrackButton.setBounds(backingRow.removeFromLeft(120));
-    backingRow.removeFromLeft(12);
-    trackControlsButton.setBounds(backingRow.removeFromLeft(150));
-    backingRow.removeFromLeft(20);
-    backingTrackVolumeLabel.setBounds(backingRow.removeFromLeft(120));
-    backingTrackVolumeSlider.setBounds(backingRow.removeFromLeft(240));
+    chooseBackingTrackButton.setBounds(backingRow.removeFromLeft(120));
+    backingRow.removeFromLeft(10);
+
+    playBackingTrackButton.setBounds(backingRow.removeFromLeft(110));
+    backingRow.removeFromLeft(10);
+
+    trackControlsButton.setBounds(backingRow.removeFromLeft(140));
+    backingRow.removeFromLeft(10);
+
+    effectsButton.setBounds(backingRow.removeFromLeft(100));
+    backingRow.removeFromLeft(18);
+
+    backingTrackVolumeLabel.setBounds(backingRow.removeFromLeft(115));
+    backingTrackVolumeSlider.setBounds(backingRow.removeFromLeft(220));
 
     area.removeFromTop(10);
 
@@ -673,7 +690,31 @@ void MainComponent::loadSavedSettings()
     );
 
     trackStartDelaySeconds.store(juce::jlimit(0.0, 10.0, savedTrackStartDelay));
+    bassGainDb.store(static_cast<float>(
+        juce::jlimit(-12.0,
+                     12.0,
+                     settings->getDoubleValue("bassGainDb", static_cast<double>(bassGainDb.load())))
+    ));
 
+    trebleGainDb.store(static_cast<float>(
+        juce::jlimit(-12.0,
+                     12.0,
+                     settings->getDoubleValue("trebleGainDb", static_cast<double>(trebleGainDb.load())))
+    ));
+
+    ambienceAmount.store(static_cast<float>(
+        juce::jlimit(0.0,
+                     1.0,
+                     settings->getDoubleValue("ambienceAmount", static_cast<double>(ambienceAmount.load())))
+    ));
+
+    roomSizeAmount.store(static_cast<float>(
+        juce::jlimit(0.10,
+                     1.0,
+                     settings->getDoubleValue("roomSizeAmount", static_cast<double>(roomSizeAmount.load())))
+    ));
+
+    updateMasterEffects();
 }
 
 void MainComponent::saveSettings()
@@ -687,6 +728,10 @@ void MainComponent::saveSettings()
     settings->setValue("masterGain", static_cast<double>(masterGain.load()));
     settings->setValue("velocityCurve", static_cast<double>(velocityCurve.load()));
 
+    settings->setValue("bassGainDb", static_cast<double>(bassGainDb.load()));
+    settings->setValue("trebleGainDb", static_cast<double>(trebleGainDb.load()));
+    settings->setValue("ambienceAmount", static_cast<double>(ambienceAmount.load()));
+    settings->setValue("roomSizeAmount", static_cast<double>(roomSizeAmount.load()));
     settings->setValue("backingTrackGain", static_cast<double>(backingTrackGain.load()));
 
     if (backingTrackFile.existsAsFile())
@@ -1877,6 +1922,69 @@ float MainComponent::getNextLoadedSample(DrumVoice& voice)
 
     return mixedSample * voice.gain;
 }
+void MainComponent::prepareMasterEffects()
+{
+    juce::dsp::ProcessSpec spec;
+    spec.sampleRate = currentSampleRate;
+    spec.maximumBlockSize = 2048;
+    spec.numChannels = 2;
+
+    bassFilter.prepare(spec);
+    trebleFilter.prepare(spec);
+    ambienceReverb.prepare(spec);
+
+    bassFilter.reset();
+    trebleFilter.reset();
+    ambienceReverb.reset();
+
+    updateMasterEffects();
+}
+
+void MainComponent::updateMasterEffects()
+{
+    if (currentSampleRate <= 0.0)
+        return;
+
+    const auto bassDb = juce::jlimit(-12.0f, 12.0f, bassGainDb.load(std::memory_order_relaxed));
+    const auto trebleDb = juce::jlimit(-12.0f, 12.0f, trebleGainDb.load(std::memory_order_relaxed));
+    const auto ambience = juce::jlimit(0.0f, 1.0f, ambienceAmount.load(std::memory_order_relaxed));
+    const auto roomSize = juce::jlimit(0.10f, 1.0f, roomSizeAmount.load(std::memory_order_relaxed));
+
+    *bassFilter.state = *juce::dsp::IIR::Coefficients<float>::makeLowShelf(
+        currentSampleRate,
+        120.0f,
+        0.707f,
+        juce::Decibels::decibelsToGain(bassDb)
+    );
+
+    *trebleFilter.state = *juce::dsp::IIR::Coefficients<float>::makeHighShelf(
+        currentSampleRate,
+        5500.0f,
+        0.707f,
+        juce::Decibels::decibelsToGain(trebleDb)
+    );
+
+    juce::dsp::Reverb::Parameters params;
+    params.roomSize = roomSize;
+    params.damping = 0.45f;
+    params.wetLevel = ambience * 0.35f;
+    params.dryLevel = 1.0f;
+    params.width = 1.0f;
+    params.freezeMode = 0.0f;
+
+    ambienceReverb.setParameters(params);
+}
+
+void MainComponent::resetMasterEffects()
+{
+    bassGainDb.store(0.0f);
+    trebleGainDb.store(0.0f);
+    ambienceAmount.store(0.0f);
+    roomSizeAmount.store(0.35f);
+
+    updateMasterEffects();
+    saveSettings();
+}
 void MainComponent::prepareLimiter()
 {
     juce::dsp::ProcessSpec spec;
@@ -2185,6 +2293,7 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(TrackControlPanel)
 };
 
+
 void MainComponent::showTrackControls()
 {
     auto* panel = new TrackControlPanel(*this);
@@ -2192,6 +2301,225 @@ void MainComponent::showTrackControls()
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned(panel);
     options.dialogTitle = "Track Controls";
+    options.dialogBackgroundColour = juce::Colour(0xff202020);
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+
+    options.launchAsync();
+}
+
+class MainComponent::EffectsPanel final : public juce::Component,
+                                          private juce::Timer
+{
+public:
+    explicit EffectsPanel(MainComponent& ownerToUse)
+        : owner(ownerToUse)
+    {
+        titleLabel.setText("Master Effects", juce::dontSendNotification);
+        titleLabel.setFont(juce::FontOptions(20.0f, juce::Font::bold));
+        titleLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+        setupSlider(bassLabel,
+                    bassSlider,
+                    "Bass:",
+                    -12.0,
+                    12.0,
+                    0.1,
+                    owner.bassGainDb.load(),
+                    " dB");
+
+        bassSlider.onValueChange = [this]
+        {
+            owner.bassGainDb.store(static_cast<float>(bassSlider.getValue()));
+            owner.updateMasterEffects();
+            owner.saveSettings();
+        };
+
+        setupSlider(trebleLabel,
+                    trebleSlider,
+                    "Treble:",
+                    -12.0,
+                    12.0,
+                    0.1,
+                    owner.trebleGainDb.load(),
+                    " dB");
+
+        trebleSlider.onValueChange = [this]
+        {
+            owner.trebleGainDb.store(static_cast<float>(trebleSlider.getValue()));
+            owner.updateMasterEffects();
+            owner.saveSettings();
+        };
+
+        setupSlider(ambienceLabel,
+                    ambienceSlider,
+                    "Ambience:",
+                    0.0,
+                    1.0,
+                    0.01,
+                    owner.ambienceAmount.load(),
+                    "");
+
+        ambienceSlider.onValueChange = [this]
+        {
+            owner.ambienceAmount.store(static_cast<float>(ambienceSlider.getValue()));
+            owner.updateMasterEffects();
+            owner.saveSettings();
+        };
+
+        setupSlider(roomSizeLabel,
+                    roomSizeSlider,
+                    "Room Size:",
+                    0.10,
+                    1.0,
+                    0.01,
+                    owner.roomSizeAmount.load(),
+                    "");
+
+        roomSizeSlider.onValueChange = [this]
+        {
+            owner.roomSizeAmount.store(static_cast<float>(roomSizeSlider.getValue()));
+            owner.updateMasterEffects();
+            owner.saveSettings();
+        };
+
+        resetButton.setButtonText("Reset Effects");
+        resetButton.onClick = [this]
+        {
+            owner.resetMasterEffects();
+            refreshState();
+        };
+
+        infoLabel.setText("Effects are applied to both live output and recorded WAV files.",
+                          juce::dontSendNotification);
+        infoLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+
+        addAndMakeVisible(titleLabel);
+
+        addAndMakeVisible(bassLabel);
+        addAndMakeVisible(bassSlider);
+
+        addAndMakeVisible(trebleLabel);
+        addAndMakeVisible(trebleSlider);
+
+        addAndMakeVisible(ambienceLabel);
+        addAndMakeVisible(ambienceSlider);
+
+        addAndMakeVisible(roomSizeLabel);
+        addAndMakeVisible(roomSizeSlider);
+
+        addAndMakeVisible(resetButton);
+        addAndMakeVisible(infoLabel);
+
+        setSize(560, 270);
+        startTimerHz(5);
+        refreshState();
+    }
+
+    ~EffectsPanel() override
+    {
+        stopTimer();
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced(16);
+
+        titleLabel.setBounds(area.removeFromTop(30));
+
+        area.removeFromTop(10);
+        layoutSliderRow(area, bassLabel, bassSlider);
+
+        area.removeFromTop(8);
+        layoutSliderRow(area, trebleLabel, trebleSlider);
+
+        area.removeFromTop(8);
+        layoutSliderRow(area, ambienceLabel, ambienceSlider);
+
+        area.removeFromTop(8);
+        layoutSliderRow(area, roomSizeLabel, roomSizeSlider);
+
+        area.removeFromTop(14);
+        resetButton.setBounds(area.removeFromTop(34).removeFromLeft(150));
+
+        area.removeFromTop(10);
+        infoLabel.setBounds(area.removeFromTop(28));
+    }
+
+private:
+    void timerCallback() override
+    {
+        refreshState();
+    }
+
+    static void setupSlider(juce::Label& label,
+                            juce::Slider& slider,
+                            const juce::String& labelText,
+                            double minimum,
+                            double maximum,
+                            double interval,
+                            double initialValue,
+                            const juce::String& suffix)
+    {
+        label.setText(labelText, juce::dontSendNotification);
+        label.setColour(juce::Label::textColourId, juce::Colours::white);
+
+        slider.setRange(minimum, maximum, interval);
+        slider.setValue(initialValue, juce::dontSendNotification);
+        slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 90, 24);
+        slider.setNumDecimalPlacesToDisplay(interval < 0.1 ? 2 : 1);
+
+        if (suffix.isNotEmpty())
+            slider.setTextValueSuffix(suffix);
+    }
+
+    static void layoutSliderRow(juce::Rectangle<int>& area,
+                                juce::Label& label,
+                                juce::Slider& slider)
+    {
+        auto row = area.removeFromTop(36);
+        label.setBounds(row.removeFromLeft(100));
+        slider.setBounds(row);
+    }
+
+    void refreshState()
+    {
+        bassSlider.setValue(owner.bassGainDb.load(), juce::dontSendNotification);
+        trebleSlider.setValue(owner.trebleGainDb.load(), juce::dontSendNotification);
+        ambienceSlider.setValue(owner.ambienceAmount.load(), juce::dontSendNotification);
+        roomSizeSlider.setValue(owner.roomSizeAmount.load(), juce::dontSendNotification);
+    }
+
+    MainComponent& owner;
+
+    juce::Label titleLabel;
+
+    juce::Label bassLabel;
+    juce::Slider bassSlider;
+
+    juce::Label trebleLabel;
+    juce::Slider trebleSlider;
+
+    juce::Label ambienceLabel;
+    juce::Slider ambienceSlider;
+
+    juce::Label roomSizeLabel;
+    juce::Slider roomSizeSlider;
+
+    juce::TextButton resetButton;
+    juce::Label infoLabel;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(EffectsPanel)
+};
+
+void MainComponent::showEffectsWindow()
+{
+    auto* panel = new EffectsPanel(*this);
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned(panel);
+    options.dialogTitle = "Effects";
     options.dialogBackgroundColour = juce::Colour(0xff202020);
     options.escapeKeyTriggersCloseButton = true;
     options.useNativeTitleBar = true;

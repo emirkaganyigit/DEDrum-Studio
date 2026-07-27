@@ -86,7 +86,7 @@ private:
         bool loaded = false;
     };
     class TrackControlPanel;
-
+    class EffectsPanel;
     static constexpr int maxVoiceCount = 48;
     static constexpr int pendingEventQueueSize = 128;
     static constexpr int maxChokeGroupCount = 8;
@@ -115,6 +115,11 @@ private:
     float getNextBackingTrackSample();
 
     void showTrackControls();
+
+    void showEffectsWindow();
+    void prepareMasterEffects();
+    void updateMasterEffects();
+    void resetMasterEffects();
 
     double getBackingTrackLengthSeconds();
     double getBackingTrackPositionSeconds();
@@ -205,6 +210,7 @@ private:
     juce::TextButton chooseBackingTrackButton;
     juce::TextButton playBackingTrackButton;
     juce::TextButton trackControlsButton;
+    juce::TextButton effectsButton;
 
     juce::Label backingTrackVolumeLabel;
     juce::Slider backingTrackVolumeSlider;
@@ -281,8 +287,20 @@ private:
     double testToneFrequency = 440.0;
     float testToneGain = 0.05f;
 
+    juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>,
+                                juce::dsp::IIR::Coefficients<float>> bassFilter;
+
+    juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>,
+                                juce::dsp::IIR::Coefficients<float>> trebleFilter;
+
+    juce::dsp::Reverb ambienceReverb;
     juce::dsp::Limiter<float> outputLimiter;
     juce::AudioBuffer<float> limiterWorkBuffer;
+
+    std::atomic<float> bassGainDb { 0.0f };
+    std::atomic<float> trebleGainDb { 0.0f };
+    std::atomic<float> ambienceAmount { 0.0f };
+    std::atomic<float> roomSizeAmount { 0.35f };
     std::uint32_t noiseState = 0x12345678u;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
