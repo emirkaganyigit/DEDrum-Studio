@@ -85,6 +85,7 @@ private:
         double sampleRate = 0.0;
         bool loaded = false;
     };
+
     class TrackControlPanel;
     class EffectsPanel;
     class WaveformView;
@@ -276,8 +277,6 @@ private:
 
     std::atomic<float> outputPeakLeft { 0.0f };
     std::atomic<float> outputPeakRight { 0.0f };
-
-
 
     std::atomic<bool> testToneEnabled { false };
     std::atomic<float> masterGain { 0.85f };

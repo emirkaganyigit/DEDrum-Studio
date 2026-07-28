@@ -20,6 +20,14 @@ target_sources(DEDrumStudio
         src/Main.cpp
         src/MainComponent.h
         src/MainComponent.cpp
+        src/audio/DrumEngine.cpp
+        src/midi/MidiInput.cpp
+        src/recording/Recorder.cpp
+        src/samples/SampleManager.cpp
+        src/settings/Settings.cpp
+        src/track/TrackPlayback.cpp
+        src/ui/EffectsPanel.cpp
+        src/ui/TrackControlPanel.cpp
 )
 
 target_compile_definitions(DEDrumStudio
