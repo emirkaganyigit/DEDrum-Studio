@@ -113,6 +113,15 @@ private:
     void reloadSamples();
     void updateSampleFolderLabel();
 
+    void initialiseKitSystem();
+    juce::File getKitsRootDirectory() const;
+    void refreshKitList();
+    void createNewKit();
+    void saveCurrentKitMetadata();
+    void selectKitByName(const juce::String& kitName);
+    void updateKitControls();
+    juce::String sanitiseKitName(const juce::String& name) const;
+
     void chooseBackingTrack();
     bool loadBackingTrackFile(const juce::File& file);
     void toggleBackingTrackPlayback();
@@ -219,6 +228,11 @@ private:
     juce::Label cymbalLevelLabel;
     juce::Slider cymbalLevelSlider;
 
+    juce::Label kitLabel;
+    juce::ComboBox kitBox;
+    juce::TextButton newKitButton;
+    juce::TextButton saveKitButton;
+
     juce::Label sampleFolderLabel;
     juce::TextButton chooseSampleFolderButton;
     juce::TextButton reloadSamplesButton;
@@ -245,7 +259,10 @@ private:
 
     std::unique_ptr<juce::FileChooser> sampleFolderChooser;
     std::unique_ptr<juce::FileChooser> backingTrackChooser;
+    std::unique_ptr<juce::AlertWindow> newKitWindow;
 
+    juce::File kitsRootDirectory;
+    juce::File currentKitDirectory;
     juce::File sampleDirectory;
     juce::File backingTrackFile;
     juce::File currentRecordingFile;

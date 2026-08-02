@@ -101,6 +101,31 @@ MainComponent::MainComponent()
     setupLevelSlider(hihatLevelLabel, hihatLevelSlider, "Hi-hat:", hihatLevel);
     setupLevelSlider(cymbalLevelLabel, cymbalLevelSlider, "Cymbals:", cymbalLevel);
 
+    kitLabel.setText("Kit:", juce::dontSendNotification);
+    kitLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    kitBox.onChange = [this]
+    {
+        const auto selectedKit = kitBox.getText();
+
+        if (selectedKit.isNotEmpty())
+            selectKitByName(selectedKit);
+    };
+
+    newKitButton.setButtonText("New Kit");
+    newKitButton.onClick = [this]
+    {
+        createNewKit();
+    };
+
+    saveKitButton.setButtonText("Save Kit");
+    saveKitButton.onClick = [this]
+    {
+        saveCurrentKitMetadata();
+        saveSettings();
+        appendMidiLogMessage("Kit saved: " + currentKitDirectory.getFileName());
+    };
+    
     sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
     sampleFolderLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
@@ -213,9 +238,16 @@ MainComponent::MainComponent()
     addAndMakeVisible(hihatLevelSlider);
 
     addAndMakeVisible(cymbalLevelLabel);
-    addAndMakeVisible(cymbalLevelSlider);   
+    addAndMakeVisible(cymbalLevelSlider);
+
+    addAndMakeVisible(kitLabel);
+    addAndMakeVisible(kitBox);
+    addAndMakeVisible(newKitButton);
+    addAndMakeVisible(saveKitButton);
 
     addAndMakeVisible(sampleFolderLabel);
+
+
     addAndMakeVisible(chooseSampleFolderButton);
     addAndMakeVisible(reloadSamplesButton);
     addAndMakeVisible(backingTrackLabel);
@@ -235,11 +267,12 @@ MainComponent::MainComponent()
     addAndMakeVisible(refreshMidiButton);
     addAndMakeVisible(midiMonitor);
 
-    setSize(980,880);
+    setSize(980,930);
     recordingThread.startThread();
 
-    initialiseDefaultSampleDirectory();
+    initialiseKitSystem();
     loadSavedSettings();
+    refreshKitList();
     loadAvailableSamples();
     refreshMidiInputList();
 
@@ -438,6 +471,17 @@ void MainComponent::resized()
 
     cymbalLevelLabel.setBounds(mixerRow2.removeFromLeft(75));
     cymbalLevelSlider.setBounds(mixerRow2.removeFromLeft(150));
+
+    area.removeFromTop(10);
+    backingTrackLabel.setBounds(area.removeFromTop(28));area.removeFromTop(10);
+
+    auto kitRow = area.removeFromTop(36);
+    kitLabel.setBounds(kitRow.removeFromLeft(50));
+    kitBox.setBounds(kitRow.removeFromLeft(260));
+    kitRow.removeFromLeft(10);
+    newKitButton.setBounds(kitRow.removeFromLeft(110));
+    kitRow.removeFromLeft(10);
+    saveKitButton.setBounds(kitRow.removeFromLeft(110));
 
     area.removeFromTop(10);
     audioStatusLabel.setBounds(area.removeFromTop(42));

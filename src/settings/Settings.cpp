@@ -32,6 +32,21 @@ void MainComponent::loadSavedSettings()
         }
     }
 
+    const auto savedCurrentKitPath = settings->getValue("currentKitPath");
+
+    if (savedCurrentKitPath.isNotEmpty())
+    {
+        const juce::File savedKitDirectory(savedCurrentKitPath);
+
+        if (savedKitDirectory.isDirectory())
+        {
+            currentKitDirectory = savedKitDirectory;
+            sampleDirectory = currentKitDirectory;
+            updateKitControls();
+            updateSampleFolderLabel();
+        }
+    }
+
     const auto savedMasterGain = static_cast<float>(
         settings->getDoubleValue("masterGain", static_cast<double>(masterGain.load()))
     );
@@ -133,6 +148,10 @@ void MainComponent::saveSettings()
         return;
 
     settings->setValue("sampleFolder", sampleDirectory.getFullPathName());
+
+    settings->setValue("currentKitPath", currentKitDirectory.getFullPathName());
+    settings->setValue("currentKitName", currentKitDirectory.getFileName());
+
     settings->setValue("masterGain", static_cast<double>(masterGain.load()));
     settings->setValue("velocityCurve", static_cast<double>(velocityCurve.load()));
 

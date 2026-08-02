@@ -193,3 +193,290 @@ juce::File MainComponent::findSampleFile(const juce::String& filename) const
 
     return sampleFile;
 }
+
+void MainComponent::initialiseKitSystem()
+{
+    kitsRootDirectory = getKitsRootDirectory();
+
+    if (! kitsRootDirectory.isDirectory())
+        kitsRootDirectory.createDirectory();
+
+    auto defaultKitDirectory = kitsRootDirectory.getChildFile("Default Kit");
+
+    if (! defaultKitDirectory.isDirectory())
+        defaultKitDirectory.createDirectory();
+
+    currentKitDirectory = defaultKitDirectory;
+    sampleDirectory = currentKitDirectory;
+
+    saveCurrentKitMetadata();
+    updateKitControls();
+    updateSampleFolderLabel();
+    refreshKitList();
+
+    appendMidiLogMessage("Kit system ready: " + currentKitDirectory.getFileName());
+}
+
+juce::File MainComponent::getKitsRootDirectory() const
+{
+    auto kitsDirectory = juce::File::getCurrentWorkingDirectory()
+                             .getChildFile("kits");
+
+    if (! kitsDirectory.isDirectory())
+        kitsDirectory.createDirectory();
+
+    return kitsDirectory;
+}
+
+void MainComponent::refreshKitList()
+{
+    if (! kitsRootDirectory.isDirectory())
+        kitsRootDirectory = getKitsRootDirectory();
+
+    juce::Array<juce::File> kitDirectories;
+    kitsRootDirectory.findChildFiles(kitDirectories,
+                                     juce::File::findDirectories,
+                                     false);
+
+    juce::StringArray kitNames;
+
+    for (const auto& directory : kitDirectories)
+    {
+        if (directory.isDirectory())
+            kitNames.add(directory.getFileName());
+    }
+
+    if (! kitNames.contains("Default Kit"))
+        kitNames.add("Default Kit");
+
+    kitNames.sort(true);
+
+    kitBox.clear(juce::dontSendNotification);
+
+    for (int i = 0; i < kitNames.size(); ++i)
+        kitBox.addItem(kitNames[i], i + 1);
+
+    const auto currentName = currentKitDirectory.isDirectory()
+                           ? currentKitDirectory.getFileName()
+                           : "Default Kit";
+
+    const int currentIndex = kitNames.indexOf(currentName);
+
+    if (currentIndex >= 0)
+        kitBox.setSelectedId(currentIndex + 1, juce::dontSendNotification);
+    else if (kitNames.size() > 0)
+        kitBox.setSelectedId(1, juce::dontSendNotification);
+
+    updateKitControls();
+}
+
+void MainComponent::createNewKit()
+{
+    newKitWindow = std::make_unique<juce::AlertWindow>(
+        "New Kit",
+        "Enter a name for the new drum kit.",
+        juce::AlertWindow::NoIcon
+    );
+
+    auto* window = newKitWindow.get();
+
+    window->addTextEditor("kitName", "New Kit", "Kit Name:");
+    window->addButton("Create", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<MainComponent> safeThis(this);
+
+    window->enterModalState(
+        true,
+        juce::ModalCallbackFunction::create(
+            [safeThis](int result)
+            {
+                if (safeThis == nullptr)
+                    return;
+
+                auto* activeWindow = safeThis->newKitWindow.get();
+
+                if (activeWindow == nullptr)
+                    return;
+
+                if (result != 1)
+                {
+                    safeThis->newKitWindow.reset();
+                    return;
+                }
+
+                auto kitName = safeThis->sanitiseKitName(
+                    activeWindow->getTextEditorContents("kitName")
+                );
+
+                safeThis->newKitWindow.reset();
+
+                if (kitName.isEmpty())
+                {
+                    safeThis->appendMidiLogMessage("Kit creation cancelled: empty kit name.");
+                    return;
+                }
+
+                if (! safeThis->kitsRootDirectory.isDirectory())
+                    safeThis->kitsRootDirectory = safeThis->getKitsRootDirectory();
+
+                auto newKitDirectory = safeThis->kitsRootDirectory.getChildFile(kitName);
+
+                if (newKitDirectory.isDirectory())
+                {
+                    safeThis->appendMidiLogMessage("Kit already exists, selecting it: " + kitName);
+                    safeThis->selectKitByName(kitName);
+                    return;
+                }
+
+                if (! newKitDirectory.createDirectory())
+                {
+                    safeThis->appendMidiLogMessage("Failed to create kit: "
+                                                   + newKitDirectory.getFullPathName());
+                    return;
+                }
+
+                safeThis->currentKitDirectory = newKitDirectory;
+                safeThis->sampleDirectory = safeThis->currentKitDirectory;
+
+                safeThis->saveCurrentKitMetadata();
+                safeThis->refreshKitList();
+                safeThis->updateKitControls();
+                safeThis->updateSampleFolderLabel();
+                safeThis->reloadSamples();
+                safeThis->saveSettings();
+
+                safeThis->appendMidiLogMessage("Created new kit: "
+                                               + safeThis->currentKitDirectory.getFileName());
+            }
+        ),
+        false
+    );
+}
+
+void MainComponent::saveCurrentKitMetadata()
+{
+    if (! currentKitDirectory.isDirectory())
+        return;
+
+    juce::StringArray sampleLines;
+
+    for (int note = 0; note < 128; ++note)
+    {
+        DrumMapping mapping;
+
+        if (! getMappingForNote(note, mapping))
+            continue;
+
+        auto key = juce::String(mapping.name)
+                       .toLowerCase()
+                       .replace(" ", "_")
+                       .replace("-", "_");
+
+        juce::String line;
+
+        line << "    \""
+             << key
+             << "\": \""
+             << mapping.sampleFilename
+             << "\"";
+
+        sampleLines.add(line);
+    }
+
+    auto safeKitName = currentKitDirectory.getFileName().replace("\"", "\\\"");
+
+    juce::String json;
+
+    json << "{\n";
+    json << "  \"name\": \"" << safeKitName << "\",\n";
+    json << "  \"version\": 1,\n";
+    json << "  \"sample_format\": \"wav\",\n";
+    json << "  \"sample_quality\": {\n";
+    json << "    \"auto_trim_silence\": true,\n";
+    json << "    \"fade_in_ms\": 2,\n";
+    json << "    \"fade_out_ms\": 8,\n";
+    json << "    \"normalize_peak_db\": -1.0,\n";
+    json << "    \"detect_clipping\": true\n";
+    json << "  },\n";
+    json << "  \"samples\": {\n";
+    json << sampleLines.joinIntoString(",\n") << "\n";
+    json << "  }\n";
+    json << "}\n";
+
+    const auto metadataFile = currentKitDirectory.getChildFile("kit.json");
+
+    if (! metadataFile.replaceWithText(json))
+    {
+        appendMidiLogMessage("Failed to save kit metadata: " + metadataFile.getFullPathName());
+        return;
+    }
+
+    appendMidiLogMessage("Saved kit metadata: " + metadataFile.getFullPathName());
+}
+
+void MainComponent::selectKitByName(const juce::String& kitName)
+{
+    if (kitName.isEmpty())
+        return;
+
+    if (! kitsRootDirectory.isDirectory())
+        kitsRootDirectory = getKitsRootDirectory();
+
+    const auto safeKitName = sanitiseKitName(kitName);
+    const auto selectedDirectory = kitsRootDirectory.getChildFile(safeKitName);
+
+    if (! selectedDirectory.isDirectory())
+    {
+        appendMidiLogMessage("Kit not found: " + safeKitName);
+        return;
+    }
+
+    if (selectedDirectory == currentKitDirectory)
+        return;
+
+    for (auto& voice : voices)
+        voice.active = false;
+
+    currentKitDirectory = selectedDirectory;
+    sampleDirectory = currentKitDirectory;
+
+    updateKitControls();
+    updateSampleFolderLabel();
+    reloadSamples();
+    saveSettings();
+
+    appendMidiLogMessage("Selected kit: " + currentKitDirectory.getFileName());
+}
+
+void MainComponent::updateKitControls()
+{
+    const auto kitName = currentKitDirectory.isDirectory()
+                       ? currentKitDirectory.getFileName()
+                       : "No Kit";
+
+    kitLabel.setTooltip("Current Kit: " + kitName);
+    kitBox.setTooltip("Current Kit: " + kitName);
+    newKitButton.setTooltip("Create a new empty drum kit folder.");
+    saveKitButton.setTooltip("Save kit metadata.");
+}
+
+juce::String MainComponent::sanitiseKitName(const juce::String& name) const
+{
+    auto safeName = name.trim();
+
+    static const juce::String invalidCharacters("\\/:*?\"<>|");
+
+    for (int i = 0; i < invalidCharacters.length(); ++i)
+        safeName = safeName.replaceCharacter(invalidCharacters[i], '_');
+
+    while (safeName.contains("  "))
+        safeName = safeName.replace("  ", " ");
+
+    safeName = safeName.substring(0, 64).trim();
+
+    if (safeName == "." || safeName == "..")
+        return "New Kit";
+
+    return safeName;
+}
