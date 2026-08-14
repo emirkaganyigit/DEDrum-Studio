@@ -284,29 +284,45 @@ void MainComponent::startSampleRecording()
     sampleRecorderBuffer.setSize(1, maxRecorderSamples);
     sampleRecorderBuffer.clear();
 
+    const int preRollSamples = juce::jmax(
+        1,
+        static_cast<int>(currentSampleRate * sampleRecorderPreRollSeconds)
+    );
+
+    sampleRecorderPreRollBuffer.setSize(1, preRollSamples);
+    sampleRecorderPreRollBuffer.clear();
+
     sampleRecordingTargetNote.store(targetNote);
     sampleRecordingWritePosition.store(0);
+    sampleRecorderPreRollWritePosition.store(0);
+    sampleRecorderSilenceSampleCounter.store(0);
+    sampleRecorderArmSampleCounter.store(0);
     sampleRecorderInputPeak.store(0.0f);
     sampleRecorderClipped.store(false);
+    sampleRecorderPendingAutoStop.store(false);
 
+    sampleRecorderArmed.store(true);
+    sampleRecorderHasDetectedSignal.store(false);
     sampleRecordingEnabled.store(true);
 
-    sampleRecorderStatusLabel.setText("Recording sample: "
-                                      + juce::String(mapping.name)
-                                      + " -> "
-                                      + juce::String(mapping.sampleFilename),
-                                      juce::dontSendNotification);
+    sampleRecorderStatusLabel.setText("Armed: waiting for "
+                                    + juce::String(mapping.name)
+                                    + " input",
+                                    juce::dontSendNotification);
 
-    sampleRecorderStatusLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+    sampleRecorderStatusLabel.setColour(juce::Label::textColourId, juce::Colours::orange);
 
-    appendMidiLogMessage("Sample recording started for "
-                         + juce::String(mapping.name)
-                         + ". Play the source sound now.");
+    appendMidiLogMessage("Sample recorder armed for "
+                        + juce::String(mapping.name)
+                        + ". Play the source sound now.");
 }
 
 void MainComponent::stopSampleRecording()
 {
     const bool wasRecording = sampleRecordingEnabled.exchange(false);
+    sampleRecorderArmed.store(false);
+    sampleRecorderPendingAutoStop.store(false);
+
     const int writtenSamples = sampleRecordingWritePosition.load();
 
     if (! wasRecording && writtenSamples <= 0)

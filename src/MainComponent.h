@@ -98,6 +98,12 @@ private:
     static constexpr double chokeRepeatWindowMs = 220.0;
     static constexpr double maxSampleRecordingSeconds = 12.0;
 
+    static constexpr double sampleRecorderPreRollSeconds = 0.030;
+    static constexpr double sampleRecorderTriggerThresholdDb = -36.0;
+    static constexpr double sampleRecorderStopThresholdDb = -48.0;
+    static constexpr double sampleRecorderAutoStopSilenceSeconds = 0.40;
+    static constexpr double sampleRecorderMinimumCaptureSeconds = 0.08;
+
     void updatePhaseDelta();
 
     void refreshMidiInputList();
@@ -316,9 +322,19 @@ private:
     std::atomic<float> outputPeakRight { 0.0f };
 
     juce::AudioBuffer<float> sampleRecorderBuffer;
+    juce::AudioBuffer<float> sampleRecorderPreRollBuffer;
+
     std::atomic<bool> sampleRecordingEnabled { false };
+    std::atomic<bool> sampleRecorderArmed { false };
+    std::atomic<bool> sampleRecorderHasDetectedSignal { false };
+    std::atomic<bool> sampleRecorderPendingAutoStop { false };
+
     std::atomic<int> sampleRecordingWritePosition { 0 };
     std::atomic<int> sampleRecordingTargetNote { 36 };
+    std::atomic<int> sampleRecorderPreRollWritePosition { 0 };
+    std::atomic<int> sampleRecorderSilenceSampleCounter { 0 };
+    std::atomic<int> sampleRecorderArmSampleCounter { 0 };
+
     std::atomic<float> sampleRecorderInputPeak { 0.0f };
     std::atomic<bool> sampleRecorderClipped { false };
 
