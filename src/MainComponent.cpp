@@ -126,7 +126,13 @@ MainComponent::MainComponent()
         appendMidiLogMessage("Kit saved: " + currentKitDirectory.getFileName());
     };
 
-    sampleRecorderLabel.setText("Sample Recorder:", juce::dontSendNotification);
+    sampleRecorderWindowButton.setButtonText("Sample Recorder");
+    sampleRecorderWindowButton.onClick = [this]
+    {
+        showSampleRecorderWindow();
+    };
+
+    sampleRecorderLabel.setText("Element:", juce::dontSendNotification);
     sampleRecorderLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 
     populateSampleRecorderElementList();
@@ -265,11 +271,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(newKitButton);
     addAndMakeVisible(saveKitButton);
 
-    addAndMakeVisible(sampleRecorderLabel);
-    addAndMakeVisible(sampleRecorderElementBox);
-    addAndMakeVisible(sampleRecordButton);
-    addAndMakeVisible(sampleStopButton);
-    addAndMakeVisible(sampleRecorderStatusLabel);
+    addAndMakeVisible(sampleRecorderWindowButton);
 
     addAndMakeVisible(sampleFolderLabel);
 
@@ -293,7 +295,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(refreshMidiButton);
     addAndMakeVisible(midiMonitor);
 
-    setSize(980,990);
+    setSize(980,950);
     recordingThread.startThread();
 
     initialiseKitSystem();
@@ -332,7 +334,22 @@ void MainComponent::prepareToPlay(int, double sampleRate)
 
     sampleRecorderBuffer.setSize(1, maxRecorderSamples);
     sampleRecorderBuffer.clear();
+
+    const int preRollSamples = juce::jmax(
+        1,
+        static_cast<int>(currentSampleRate * sampleRecorderPreRollSeconds)
+    );
+
+    sampleRecorderPreRollBuffer.setSize(1, preRollSamples);
+    sampleRecorderPreRollBuffer.clear();
+
     sampleRecordingWritePosition.store(0);
+    sampleRecorderPreRollWritePosition.store(0);
+    sampleRecorderSilenceSampleCounter.store(0);
+    sampleRecorderArmSampleCounter.store(0);
+    sampleRecorderPendingAutoStop.store(false);
+    sampleRecorderArmed.store(false);
+    sampleRecorderHasDetectedSignal.store(false);
 
     phase = 0.0;
     updatePhaseDelta();
@@ -519,18 +536,8 @@ void MainComponent::resized()
     newKitButton.setBounds(kitRow.removeFromLeft(110));
     kitRow.removeFromLeft(10);
     saveKitButton.setBounds(kitRow.removeFromLeft(110));
-
-    area.removeFromTop(8);
-
-    auto sampleRecorderRow = area.removeFromTop(36);
-    sampleRecorderLabel.setBounds(sampleRecorderRow.removeFromLeft(130));
-    sampleRecorderElementBox.setBounds(sampleRecorderRow.removeFromLeft(190));
-    sampleRecorderRow.removeFromLeft(10);
-    sampleRecordButton.setBounds(sampleRecorderRow.removeFromLeft(130));
-    sampleRecorderRow.removeFromLeft(10);
-    sampleStopButton.setBounds(sampleRecorderRow.removeFromLeft(180));
-    sampleRecorderRow.removeFromLeft(10);
-    sampleRecorderStatusLabel.setBounds(sampleRecorderRow);
+    kitRow.removeFromLeft(10);
+    sampleRecorderWindowButton.setBounds(kitRow.removeFromLeft(170));
 
     area.removeFromTop(10);
     audioStatusLabel.setBounds(area.removeFromTop(42));
@@ -624,8 +631,14 @@ void MainComponent::timerCallback()
                                    : "Record");
 
     updateRecordingStatusLabel();
-    if (sampleRecordingEnabled.load())
-    updateSampleRecorderStatusLabel();
+    if (sampleRecorderPendingAutoStop.exchange(false))
+    {
+        stopSampleRecording();
+    }
+    else if (sampleRecordingEnabled.load())
+    {
+        updateSampleRecorderStatusLabel();
+    }
 }
 
 void MainComponent::updateAudioStatusLabel()

@@ -88,6 +88,7 @@ private:
 
     class TrackControlPanel;
     class EffectsPanel;
+    class SampleRecorderPanel;
     class WaveformView;
     class LevelMeterComponent;
     class OutputHistoryView;
@@ -136,6 +137,7 @@ private:
     float getNextBackingTrackSample();
 
     void showTrackControls();
+    void showSampleRecorderWindow();
 
     void showEffectsWindow();
     void prepareMasterEffects();
@@ -253,6 +255,8 @@ private:
     juce::TextButton newKitButton;
     juce::TextButton saveKitButton;
 
+    juce::TextButton sampleRecorderWindowButton;
+
     juce::Label sampleRecorderLabel;
     juce::ComboBox sampleRecorderElementBox;
     juce::TextButton sampleRecordButton;
@@ -286,6 +290,7 @@ private:
     std::unique_ptr<juce::FileChooser> sampleFolderChooser;
     std::unique_ptr<juce::FileChooser> backingTrackChooser;
     std::unique_ptr<juce::AlertWindow> newKitWindow;
+    std::unique_ptr<juce::DocumentWindow> sampleRecorderWindow;
 
     juce::File kitsRootDirectory;
     juce::File currentKitDirectory;

@@ -28,6 +28,7 @@ target_sources(DEDrumStudio
         src/track/TrackPlayback.cpp
         src/ui/EffectsPanel.cpp
         src/ui/TrackControlPanel.cpp
+        src/ui/SampleRecorderPanel.cpp
 )
 
 target_compile_definitions(DEDrumStudio
