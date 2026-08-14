@@ -22,6 +22,9 @@ public:
         qualityInfoLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         addAndMakeVisible(qualityInfoLabel);
 
+        elementStateLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+        addAndMakeVisible(elementStateLabel);
+
         inputLevelLabel.setText("Input: -80.0 dB", juce::dontSendNotification);
         inputLevelLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
         addAndMakeVisible(inputLevelLabel);
@@ -36,6 +39,14 @@ public:
         };
         addAndMakeVisible(openKitFolderButton);
 
+        previewSampleButton.setButtonText("Preview Sample");
+        previewSampleButton.onClick = [this]
+        {
+            previewSelectedSample();
+        };
+        addAndMakeVisible(previewSampleButton);
+
+        owner.sampleRecorderLabel.setText("Element:", juce::dontSendNotification);
         owner.sampleRecorderLabel.setColour(juce::Label::textColourId, juce::Colours::white);
 
         addAndMakeVisible(owner.sampleRecorderLabel);
@@ -44,11 +55,28 @@ public:
         addAndMakeVisible(owner.sampleStopButton);
         addAndMakeVisible(owner.sampleRecorderStatusLabel);
 
-        owner.sampleStopButton.setEnabled(owner.sampleRecordingEnabled.load());
-        owner.sampleRecordButton.setEnabled(! owner.sampleRecordingEnabled.load());
+        owner.sampleRecordButton.onClick = [this]
+        {
+            startOrRerecordSelectedSample();
+        };
+
+        owner.sampleStopButton.onClick = [this]
+        {
+            owner.stopSampleRecording();
+            updateElementState();
+            updateButtons();
+        };
+
+        owner.sampleRecorderElementBox.onChange = [this]
+        {
+            updateElementState();
+            updateButtons();
+        };
 
         updateKitInfo();
         updateInputLevel();
+        updateElementState();
+        updateButtons();
 
         startTimerHz(20);
     }
@@ -63,6 +91,7 @@ public:
         g.fillAll(juce::Colour(0xff202020));
 
         auto bounds = getLocalBounds().reduced(14);
+
         g.setColour(juce::Colour(0xff3a3a3a));
         g.drawRoundedRectangle(bounds.toFloat(), 8.0f, 1.0f);
     }
@@ -87,12 +116,17 @@ public:
         elementRow.removeFromLeft(12);
         openKitFolderButton.setBounds(elementRow.removeFromLeft(150));
 
+        area.removeFromTop(8);
+        elementStateLabel.setBounds(area.removeFromTop(28));
+
         area.removeFromTop(12);
 
         auto buttonRow = area.removeFromTop(36);
-        owner.sampleRecordButton.setBounds(buttonRow.removeFromLeft(150));
+        owner.sampleRecordButton.setBounds(buttonRow.removeFromLeft(170));
         buttonRow.removeFromLeft(12);
         owner.sampleStopButton.setBounds(buttonRow.removeFromLeft(190));
+        buttonRow.removeFromLeft(12);
+        previewSampleButton.setBounds(buttonRow.removeFromLeft(150));
 
         area.removeFromTop(12);
         inputLevelLabel.setBounds(area.removeFromTop(28));
@@ -106,14 +140,15 @@ private:
     {
         updateKitInfo();
         updateInputLevel();
+        updateButtons();
 
-        const bool isRecording = owner.sampleRecordingEnabled.load();
-
-        owner.sampleRecordButton.setEnabled(! isRecording);
-        owner.sampleStopButton.setEnabled(isRecording);
-
-        if (isRecording)
+        if (owner.sampleRecordingEnabled.load())
+        {
             owner.updateSampleRecorderStatusLabel();
+            return;
+        }
+
+        updateElementState();
     }
 
     void updateKitInfo()
@@ -129,6 +164,7 @@ private:
     void updateInputLevel()
     {
         const float peak = owner.sampleRecorderInputPeak.load();
+
         const double peakDb = peak > 0.0001f
                             ? juce::Decibels::gainToDecibels(peak)
                             : -80.0;
@@ -150,13 +186,171 @@ private:
                                       : juce::Colours::lightgrey);
     }
 
+    void updateElementState()
+    {
+        const int note = owner.getSelectedSampleRecorderNote();
+
+        MainComponent::DrumMapping mapping;
+
+        if (! owner.getMappingForNote(note, mapping))
+        {
+            elementStateLabel.setText("Selected element: not mapped",
+                                      juce::dontSendNotification);
+
+            elementStateLabel.setColour(juce::Label::textColourId,
+                                        juce::Colours::orange);
+            return;
+        }
+
+        const auto sampleFile = owner.getSampleFileForNote(note);
+        const bool sampleFileExists = sampleFile.existsAsFile();
+        const bool sampleLoaded = hasLoadedSampleForNote(note);
+
+        juce::String text;
+
+        text << "Selected: "
+             << mapping.name
+             << " -> "
+             << mapping.sampleFilename
+             << " | ";
+
+        if (sampleLoaded)
+        {
+            text << "sample loaded";
+            elementStateLabel.setColour(juce::Label::textColourId,
+                                        juce::Colours::lightgreen);
+        }
+        else if (sampleFileExists)
+        {
+            text << "file exists but is not loaded, press Reload Kit";
+            elementStateLabel.setColour(juce::Label::textColourId,
+                                        juce::Colours::orange);
+        }
+        else
+        {
+            text << "no sample recorded yet";
+            elementStateLabel.setColour(juce::Label::textColourId,
+                                        juce::Colours::lightgrey);
+        }
+
+        elementStateLabel.setText(text, juce::dontSendNotification);
+    }
+
+    void updateButtons()
+    {
+        const bool isRecording = owner.sampleRecordingEnabled.load();
+        const int note = owner.getSelectedSampleRecorderNote();
+
+        const bool sampleLoaded = hasLoadedSampleForNote(note);
+        const bool sampleFileExists = owner.getSampleFileForNote(note).existsAsFile();
+
+        owner.sampleRecordButton.setEnabled(! isRecording);
+        owner.sampleStopButton.setEnabled(isRecording);
+        previewSampleButton.setEnabled(! isRecording && sampleLoaded);
+
+        if (isRecording)
+        {
+            owner.sampleRecordButton.setButtonText("Recording...");
+            owner.sampleStopButton.setButtonText("Stop Sample Recording");
+            return;
+        }
+
+        owner.sampleStopButton.setButtonText("Stop Sample Recording");
+
+        if (sampleLoaded || sampleFileExists)
+            owner.sampleRecordButton.setButtonText("Re-record Sample");
+        else
+            owner.sampleRecordButton.setButtonText("Record Sample");
+    }
+
+    bool hasLoadedSampleForNote(int note) const
+    {
+        if (note < 0 || note >= static_cast<int>(owner.sampleSlots.size()))
+            return false;
+
+        return owner.sampleSlots[static_cast<size_t>(note)].loaded;
+    }
+
+    void startOrRerecordSelectedSample()
+    {
+        if (owner.sampleRecordingEnabled.load())
+        {
+            owner.appendMidiLogMessage("Sample recording is already active.");
+            return;
+        }
+
+        const int note = owner.getSelectedSampleRecorderNote();
+
+        MainComponent::DrumMapping mapping;
+
+        if (! owner.getMappingForNote(note, mapping))
+        {
+            owner.appendMidiLogMessage("Cannot record sample: selected element is not mapped.");
+            return;
+        }
+
+        const bool replacingExistingSample = owner.getSampleFileForNote(note).existsAsFile()
+                                          || hasLoadedSampleForNote(note);
+
+        if (replacingExistingSample)
+        {
+            owner.appendMidiLogMessage("Re-record flow: replacing "
+                                       + juce::String(mapping.name)
+                                       + ". Existing sample will be backed up automatically.");
+        }
+        else
+        {
+            owner.appendMidiLogMessage("Record flow: creating first sample for "
+                                       + juce::String(mapping.name)
+                                       + ".");
+        }
+
+        owner.startSampleRecording();
+
+        updateElementState();
+        updateButtons();
+    }
+
+    void previewSelectedSample()
+    {
+        if (owner.sampleRecordingEnabled.load())
+        {
+            owner.appendMidiLogMessage("Cannot preview while sample recording is active.");
+            return;
+        }
+
+        const int note = owner.getSelectedSampleRecorderNote();
+
+        MainComponent::DrumMapping mapping;
+
+        if (! owner.getMappingForNote(note, mapping))
+        {
+            owner.appendMidiLogMessage("Cannot preview sample: selected element is not mapped.");
+            return;
+        }
+
+        if (! hasLoadedSampleForNote(note))
+        {
+            owner.appendMidiLogMessage("Cannot preview sample: no recorded sample loaded for "
+                                       + juce::String(mapping.name)
+                                       + ".");
+            return;
+        }
+
+        owner.enqueueNoteEvent(note, 1.0f);
+        owner.appendMidiLogMessage("Preview sample: " + juce::String(mapping.name));
+    }
+
     MainComponent& owner;
 
     juce::Label headingLabel;
     juce::Label kitInfoLabel;
     juce::Label qualityInfoLabel;
+    juce::Label elementStateLabel;
     juce::Label inputLevelLabel;
+
     juce::TextButton openKitFolderButton;
+    juce::TextButton previewSampleButton;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SampleRecorderPanel)
 };
@@ -193,6 +387,6 @@ void MainComponent::showSampleRecorderWindow()
 
     sampleRecorderWindow = std::make_unique<RecorderWindow>();
     sampleRecorderWindow->setContentOwned(new SampleRecorderPanel(*this), true);
-    sampleRecorderWindow->centreWithSize(760, 300);
+    sampleRecorderWindow->centreWithSize(800, 350);
     sampleRecorderWindow->setVisible(true);
 }
