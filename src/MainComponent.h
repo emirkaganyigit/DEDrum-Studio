@@ -96,6 +96,7 @@ private:
     static constexpr int pendingEventQueueSize = 128;
     static constexpr int maxChokeGroupCount = 8;
     static constexpr double chokeRepeatWindowMs = 220.0;
+    static constexpr double maxSampleRecordingSeconds = 12.0;
 
     void updatePhaseDelta();
 
@@ -156,10 +157,23 @@ private:
     void updateRecordingStatusLabel();
 
     void updateOutputLevelMeters(const juce::AudioBuffer<float>& buffer,
-                                int startSample,
-                                int numSamples);
+                                 int startSample,
+                                 int numSamples);
     float getOutputPeakLeft() const;
     float getOutputPeakRight() const;
+
+    void populateSampleRecorderElementList();
+    int getSelectedSampleRecorderNote() const;
+    void startSampleRecording();
+    void stopSampleRecording();
+    void captureSampleRecorderInput(const juce::AudioBuffer<float>& buffer,
+                                    int startSample,
+                                    int numSamples);
+    juce::File getSampleFileForNote(int note) const;
+    void processAndSaveRecordedSample(int note,
+                                      const juce::AudioBuffer<float>& sourceBuffer,
+                                      int numSamples);
+    void updateSampleRecorderStatusLabel();
 
     void showAudioSettings();
     void updateAudioStatusLabel();
@@ -233,6 +247,12 @@ private:
     juce::TextButton newKitButton;
     juce::TextButton saveKitButton;
 
+    juce::Label sampleRecorderLabel;
+    juce::ComboBox sampleRecorderElementBox;
+    juce::TextButton sampleRecordButton;
+    juce::TextButton sampleStopButton;
+    juce::Label sampleRecorderStatusLabel;
+
     juce::Label sampleFolderLabel;
     juce::TextButton chooseSampleFolderButton;
     juce::TextButton reloadSamplesButton;
@@ -295,6 +315,13 @@ private:
     std::atomic<float> outputPeakLeft { 0.0f };
     std::atomic<float> outputPeakRight { 0.0f };
 
+    juce::AudioBuffer<float> sampleRecorderBuffer;
+    std::atomic<bool> sampleRecordingEnabled { false };
+    std::atomic<int> sampleRecordingWritePosition { 0 };
+    std::atomic<int> sampleRecordingTargetNote { 36 };
+    std::atomic<float> sampleRecorderInputPeak { 0.0f };
+    std::atomic<bool> sampleRecorderClipped { false };
+
     std::atomic<bool> testToneEnabled { false };
     std::atomic<float> masterGain { 0.85f };
     std::atomic<float> velocityCurve { 1.0f };
@@ -326,10 +353,10 @@ private:
     float testToneGain = 0.05f;
 
     juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>,
-                                juce::dsp::IIR::Coefficients<float>> bassFilter;
+                                   juce::dsp::IIR::Coefficients<float>> bassFilter;
 
     juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>,
-                                juce::dsp::IIR::Coefficients<float>> trebleFilter;
+                                   juce::dsp::IIR::Coefficients<float>> trebleFilter;
 
     juce::dsp::Reverb ambienceReverb;
     juce::dsp::Limiter<float> outputLimiter;

@@ -39,3 +39,8 @@ assets/samples/**/*.aif
 Thumbs.db
 .vscode/
 .idea/
+
+# Runtime/user-created kits
+kits/*
+!kits/example-kit/
+!kits/example-kit/kit.json

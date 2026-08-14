@@ -125,7 +125,27 @@ MainComponent::MainComponent()
         saveSettings();
         appendMidiLogMessage("Kit saved: " + currentKitDirectory.getFileName());
     };
-    
+
+    sampleRecorderLabel.setText("Sample Recorder:", juce::dontSendNotification);
+    sampleRecorderLabel.setColour(juce::Label::textColourId, juce::Colours::white);
+
+    populateSampleRecorderElementList();
+
+    sampleRecordButton.setButtonText("Record Sample");
+    sampleRecordButton.onClick = [this]
+    {
+        startSampleRecording();
+    };
+
+    sampleStopButton.setButtonText("Stop Sample Recording");
+    sampleStopButton.onClick = [this]
+    {
+        stopSampleRecording();
+    };
+
+    sampleRecorderStatusLabel.setText("Sample Recorder: ready", juce::dontSendNotification);
+    sampleRecorderStatusLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+
     sampleFolderLabel.setText("Sample Folder: not selected", juce::dontSendNotification);
     sampleFolderLabel.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
 
@@ -245,6 +265,12 @@ MainComponent::MainComponent()
     addAndMakeVisible(newKitButton);
     addAndMakeVisible(saveKitButton);
 
+    addAndMakeVisible(sampleRecorderLabel);
+    addAndMakeVisible(sampleRecorderElementBox);
+    addAndMakeVisible(sampleRecordButton);
+    addAndMakeVisible(sampleStopButton);
+    addAndMakeVisible(sampleRecorderStatusLabel);
+
     addAndMakeVisible(sampleFolderLabel);
 
 
@@ -267,7 +293,7 @@ MainComponent::MainComponent()
     addAndMakeVisible(refreshMidiButton);
     addAndMakeVisible(midiMonitor);
 
-    setSize(980,930);
+    setSize(980,990);
     recordingThread.startThread();
 
     initialiseKitSystem();
@@ -277,7 +303,7 @@ MainComponent::MainComponent()
     refreshMidiInputList();
 
     auto savedAudioState = getSavedAudioDeviceState();
-    setAudioChannels(0, 2, savedAudioState.get());
+    setAudioChannels(2, 2, savedAudioState.get());
 
     startTimerHz(2);
     updateAudioStatusLabel();
@@ -298,6 +324,15 @@ MainComponent::~MainComponent()
 void MainComponent::prepareToPlay(int, double sampleRate)
 {
     currentSampleRate = sampleRate;
+
+    const int maxRecorderSamples = juce::jmax(
+        1,
+        static_cast<int>(currentSampleRate * maxSampleRecordingSeconds)
+    );
+
+    sampleRecorderBuffer.setSize(1, maxRecorderSamples);
+    sampleRecorderBuffer.clear();
+    sampleRecordingWritePosition.store(0);
 
     phase = 0.0;
     updatePhaseDelta();
@@ -324,6 +359,8 @@ void MainComponent::getNextAudioBlock(const juce::AudioSourceChannelInfo& buffer
 
     if (buffer == nullptr)
         return;
+
+    captureSampleRecorderInput(*buffer, bufferToFill.startSample, bufferToFill.numSamples);
 
     buffer->clear(bufferToFill.startSample, bufferToFill.numSamples);
 
@@ -483,6 +520,18 @@ void MainComponent::resized()
     kitRow.removeFromLeft(10);
     saveKitButton.setBounds(kitRow.removeFromLeft(110));
 
+    area.removeFromTop(8);
+
+    auto sampleRecorderRow = area.removeFromTop(36);
+    sampleRecorderLabel.setBounds(sampleRecorderRow.removeFromLeft(130));
+    sampleRecorderElementBox.setBounds(sampleRecorderRow.removeFromLeft(190));
+    sampleRecorderRow.removeFromLeft(10);
+    sampleRecordButton.setBounds(sampleRecorderRow.removeFromLeft(130));
+    sampleRecorderRow.removeFromLeft(10);
+    sampleStopButton.setBounds(sampleRecorderRow.removeFromLeft(180));
+    sampleRecorderRow.removeFromLeft(10);
+    sampleRecorderStatusLabel.setBounds(sampleRecorderRow);
+
     area.removeFromTop(10);
     audioStatusLabel.setBounds(area.removeFromTop(42));
 
@@ -541,7 +590,7 @@ void MainComponent::showAudioSettings()
 {
     auto* selector = new juce::AudioDeviceSelectorComponent(deviceManager,
                                                             0,
-                                                            0,
+                                                            2,
                                                             2,
                                                             2,
                                                             false,
@@ -575,6 +624,8 @@ void MainComponent::timerCallback()
                                    : "Record");
 
     updateRecordingStatusLabel();
+    if (sampleRecordingEnabled.load())
+    updateSampleRecorderStatusLabel();
 }
 
 void MainComponent::updateAudioStatusLabel()
